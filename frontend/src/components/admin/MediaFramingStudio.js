@@ -6,14 +6,14 @@ import { escapeHtml as esc } from '../../utils/dom.js';
  * 1) 16:9 Widescreen (Hero Banners): Full unclipped media with out-of-frame shading,
  *    and live storefront simulations for Desktop (16:9), Mobile Phone (16:9 in smartphone frame),
  *    and Side-by-Side comparison.
- * 2) 9:16 Vertical Portrait (Product & Collection Cards): Full unclipped media with 9:16
- *    viewfinder crop window, and live card simulations for Desktop and Mobile 2-column grids.
+ * 2) Catalog Cards (3:4 Clothing Portrait [Recommended], 4:5 Collection Editorial, 1:1 Square Accessories):
+ *    Full unclipped media with live ratio-accurate viewfinder crop window and storefront card simulation.
  */
 export function openFramingStudio({
   mediaUrl,
   isVideo = false,
   title = 'Adjust Media Framing',
-  aspectRatio = '16:9', // '16:9' or '9:16'
+  aspectRatio = '16:9', // '16:9', '3:4', '4:5', '1:1'
   initialFocalX = 50,
   initialFocalY = 50,
   initialZoom = 1.0,
@@ -28,11 +28,33 @@ export function openFramingStudio({
   let viewportMode = 'desktop'; // 'desktop' | 'mobile' | 'both'
 
   const isWidescreen = aspectRatio === '16:9';
-  const targetRatio = isWidescreen ? 16 / 9 : 9 / 16;
+  let cardRatioMode = (aspectRatio === '1:1' || aspectRatio === '4:5' || aspectRatio === '3:4') ? aspectRatio : '3:4';
+
+  const getTargetRatio = () => {
+    if (isWidescreen) return 16 / 9;
+    if (cardRatioMode === '1:1') return 1;
+    if (cardRatioMode === '4:5') return 4 / 5;
+    return 3 / 4;
+  };
+
+  const getRatioBadgeText = () => {
+    if (isWidescreen) return '16:9 BANNER';
+    if (cardRatioMode === '1:1') return '1:1 SQUARE CARD';
+    if (cardRatioMode === '4:5') return '4:5 COLLECTION CARD';
+    return '3:4 PORTRAIT CARD';
+  };
+
+  const getRatioCss = () => {
+    if (isWidescreen) return '16 / 9';
+    if (cardRatioMode === '1:1') return '1 / 1';
+    if (cardRatioMode === '4:5') return '4 / 5';
+    return '3 / 4';
+  };
 
   // Natural media aspect ratio (detected dynamically on media load)
-  let mediaNaturalRatio = isWidescreen ? 16 / 9 : 9 / 16;
+  let mediaNaturalRatio = getTargetRatio();
   let mediaLoaded = false;
+  let windowAbortController = null;
 
   const overlay = document.createElement('div');
   overlay.id = 'media-framing-studio-modal';
@@ -46,7 +68,23 @@ export function openFramingStudio({
   `;
 
   function renderModalMarkup() {
+    if (windowAbortController) {
+      windowAbortController.abort();
+    }
+    windowAbortController = new AbortController();
+
     overlay.innerHTML = `
+      <style>
+        #media-framing-studio-modal .btn-secondary {
+          background: #1C2721;
+          color: #E5E6DE;
+          border: 1px solid #2E3E36;
+        }
+        #media-framing-studio-modal .btn-secondary:hover {
+          background: #24332B;
+          color: #FFFFFF;
+        }
+      </style>
       <div class="framing-modal-card" style="
         background: #111714; border: 1px solid #23322B; border-radius: 14px;
         width: 100%; max-width: 1240px; max-height: 96vh; display: flex; flex-direction: column;
@@ -62,17 +100,17 @@ export function openFramingStudio({
               <div style="display: flex; align-items: center; gap: 8px;">
                 <h3 style="margin: 0; font-size: 1.125rem; font-weight: 600; color: #FFFFFF;">${esc(title)}</h3>
                 <span style="font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.05em; padding: 3px 8px; border-radius: 4px; background: #1B2822; color: #38BDF8; border: 1px solid rgba(56, 189, 248, 0.25);">
-                  ${isWidescreen ? '16:9 BANNER' : '9:16 CARD'}
+                  ${getRatioBadgeText()}
                 </span>
               </div>
               <p style="margin: 3px 0 0 0; font-size: 0.75rem; color: #9AA39E;">
                 ${isWidescreen
                   ? 'See the full photo, adjust the 16:9 crop window, and inspect how much appears on Desktop vs Mobile.'
-                  : 'Adjust vertical 9:16 card focus and inspect storefront card appearance.'}
+                  : 'Preferred: 3:4 Portrait for apparel & models (native phone ratio) or 1:1 Square for accessories.'}
               </p>
             </div>
           </div>
-          <button type="button" class="btn btn-secondary btn-icon-only" id="framing-modal-close" title="Close editor" aria-label="Close editor" style="width: 34px; height: 34px;">
+          <button type="button" class="btn btn-secondary btn-icon-only" id="framing-modal-close" title="Close editor" aria-label="Close editor" style="width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
@@ -113,7 +151,7 @@ export function openFramingStudio({
                 <div id="mask-left" style="position: absolute; top: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, 0.65); pointer-events: none; backdrop-filter: blur(1.5px);"></div>
                 <div id="mask-right" style="position: absolute; top: 0; bottom: 0; right: 0; background: rgba(0, 0, 0, 0.65); pointer-events: none; backdrop-filter: blur(1.5px);"></div>
 
-                <!-- Crop Window (Clear area inside the 16:9 banner or 9:16 card frame) -->
+                <!-- Crop Window (Clear area inside the active ratio frame) -->
                 <div id="crop-window-frame" style="
                   position: absolute; box-sizing: border-box;
                   border: 2px solid #38BDF8; box-shadow: 0 0 0 1px rgba(0,0,0,0.5), inset 0 0 16px rgba(56, 189, 248, 0.15);
@@ -145,7 +183,7 @@ export function openFramingStudio({
 
                   <!-- Crop Tag -->
                   <div style="position: absolute; top: 6px; left: 8px; background: rgba(14, 23, 19, 0.85); backdrop-filter: blur(4px); padding: 2px 6px; border-radius: 4px; font-size: 0.65rem; font-weight: 600; color: #38BDF8;">
-                    ${isWidescreen ? 'IN-FRAME: 16:9 BANNER' : 'IN-FRAME: 9:16 CARD'}
+                    IN-FRAME: ${getRatioBadgeText()}
                   </div>
                 </div>
               </div>
@@ -202,21 +240,36 @@ export function openFramingStudio({
 
           <!-- RIGHT COLUMN: Storefront Simulation Across Desktop & Mobile -->
           <div style="display: flex; flex-direction: column; gap: 14px; border-left: 1px solid #23322B; padding-left: 20px;">
-            <div style="display: flex; align-items: center; justify-content: space-between;">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
               <span style="font-size: 0.8125rem; font-weight: 600; color: #E5E6DE;">Live Storefront Simulation</span>
               
-              <!-- Viewport Selector: Desktop vs Mobile vs Side-by-Side -->
-              <div style="display: flex; background: #151D19; padding: 2px; border-radius: 6px; border: 1px solid #23322B;">
-                <button type="button" id="btn-view-desktop" class="btn ${viewportMode === 'desktop' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
-                  Desktop 16:9
-                </button>
-                <button type="button" id="btn-view-mobile" class="btn ${viewportMode === 'mobile' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
-                  Mobile (390px)
-                </button>
-                <button type="button" id="btn-view-both" class="btn ${viewportMode === 'both' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
-                  Side-by-Side
-                </button>
-              </div>
+              ${isWidescreen ? `
+                <!-- Viewport Selector for 16:9 Banner -->
+                <div style="display: flex; background: #151D19; padding: 2px; border-radius: 6px; border: 1px solid #23322B;">
+                  <button type="button" id="btn-view-desktop" class="btn ${viewportMode === 'desktop' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    Desktop 16:9
+                  </button>
+                  <button type="button" id="btn-view-mobile" class="btn ${viewportMode === 'mobile' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    Mobile (390px)
+                  </button>
+                  <button type="button" id="btn-view-both" class="btn ${viewportMode === 'both' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    Side-by-Side
+                  </button>
+                </div>
+              ` : `
+                <!-- Card Ratio Preview Switcher -->
+                <div style="display: flex; background: #151D19; padding: 2px; border-radius: 6px; border: 1px solid #23322B;">
+                  <button type="button" id="btn-card-34" class="btn ${cardRatioMode === '3:4' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    3:4 Clothing (Rec.)
+                  </button>
+                  <button type="button" id="btn-card-45" class="btn ${cardRatioMode === '4:5' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    4:5 Collection
+                  </button>
+                  <button type="button" id="btn-card-11" class="btn ${cardRatioMode === '1:1' ? 'btn-primary' : 'btn-secondary'}" style="padding: 4px 10px; font-size: 0.6875rem;">
+                    1:1 Square
+                  </button>
+                </div>
+              `}
             </div>
 
             <!-- Simulation Stage -->
@@ -231,7 +284,7 @@ export function openFramingStudio({
             <div style="font-size: 0.75rem; color: #9AA39E; line-height: 1.4;">
               ${isWidescreen
                 ? '✓ <strong>Desktop & Mobile Parity:</strong> The banner runs edge-to-edge in 16:9 widescreen on both desktop and mobile. Check that overlay headings do not obscure important faces or graphics.'
-                : '✓ <strong>Card Grid View:</strong> The 9:16 card frame shows the exact appearance shoppers will see in catalog grids.'}
+                : '✓ <strong>Recommended Card Format:</strong> Use <strong>3:4 Portrait</strong> (e.g. 1200×1600 px) for clothing &amp; models (matches native smartphone cameras), or <strong>1:1 Square</strong> for accessories &amp; flat-lays. Avoid tall 9:16 video crops in catalog grids.'}
             </div>
           </div>
         </div>
@@ -254,11 +307,17 @@ export function openFramingStudio({
 
   function renderSimulationContent() {
     if (!isWidescreen) {
-      // 9:16 Product Card Simulation
+      // Dynamic Card Simulation (3:4 Product Card, 4:5 Collection Card, or 1:1 Square)
+      const ratioCss = getRatioCss();
+      const cardLabel = cardRatioMode === '4:5' ? 'Collection Grid Card (4:5)' : cardRatioMode === '1:1' ? 'Square Accessory Card (1:1)' : 'Product Card (3:4 Portrait)';
       return `
-        <div style="display: flex; gap: 20px; align-items: flex-start; justify-content: center;">
-          <div style="width: 220px; border-radius: 8px; overflow: hidden; background: #141A17; border: 1px solid #23322B; box-shadow: 0 10px 24px rgba(0,0,0,0.5);">
-            <div style="position: relative; width: 100%; aspect-ratio: 9 / 16; overflow: hidden; background: #000;">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%;">
+          <div style="display: flex; align-items: center; justify-content: space-between; width: 240px; font-size: 0.6875rem; color: #9AA39E;">
+            <span>${cardLabel}</span>
+            <span style="color: #10B981;">Storefront Preview</span>
+          </div>
+          <div style="width: 240px; border-radius: 10px; overflow: hidden; background: #141A17; border: 1px solid #23322B; box-shadow: 0 12px 28px rgba(0,0,0,0.5);">
+            <div style="position: relative; width: 100%; aspect-ratio: ${ratioCss}; overflow: hidden; background: #000;">
               ${isVideo ? `
                 <video src="${esc(mediaUrl)}" class="sim-media-target" muted playsinline autoplay loop style="
                   width: 100%; height: 100%; object-fit: cover;
@@ -271,10 +330,10 @@ export function openFramingStudio({
                 ">
               `}
             </div>
-            <div style="padding: 12px;">
-              <span style="font-size: 0.65rem; color: #10B981; font-weight: 600; text-transform: uppercase;">The Collection</span>
+            <div style="padding: 12px 14px;">
+              <span style="font-size: 0.65rem; color: #10B981; font-weight: 600; text-transform: uppercase;">${esc(cardData?.badge || 'THE COLLECTION')}</span>
               <h4 style="margin: 4px 0 2px 0; font-size: 0.875rem; color: #FFF; font-weight: 500;">${esc(cardData?.title || 'Silk Tunic')}</h4>
-              <p style="margin: 0; font-size: 0.75rem; color: #9AA39E;">PKR 4,200</p>
+              ${cardData?.priceFormatted !== '' ? `<p style="margin: 0; font-size: 0.75rem; color: #9AA39E;">${esc(cardData?.priceFormatted || 'PKR 4,200')}</p>` : ''}
             </div>
           </div>
         </div>
@@ -420,17 +479,18 @@ export function openFramingStudio({
       const H = boxRect.height;
       if (!W || !H) return;
 
+      const activeTargetRatio = getTargetRatio();
       const mediaRatio = W / H;
       let cropW, cropH;
 
-      if (mediaRatio > targetRatio) {
+      if (mediaRatio > activeTargetRatio) {
         // Media is wider than target frame (height-constrained)
         cropH = H / zoom;
-        cropW = cropH * targetRatio;
+        cropW = cropH * activeTargetRatio;
       } else {
         // Media is taller than target frame (width-constrained)
         cropW = W / zoom;
-        cropH = cropW / targetRatio;
+        cropH = cropW / activeTargetRatio;
       }
 
       // Bound crop frame within viewport box
@@ -525,16 +585,17 @@ export function openFramingStudio({
       updateCropViewfinderGeometry();
     }
 
+    const sig = windowAbortController.signal;
     viewportBox?.addEventListener('mousedown', e => {
       isDragging = true;
       handlePointerCoords(e);
     });
     window.addEventListener('mousemove', e => {
       if (isDragging) handlePointerCoords(e);
-    });
+    }, { signal: sig });
     window.addEventListener('mouseup', () => {
       isDragging = false;
-    });
+    }, { signal: sig });
 
     // Touch support for mobile admin
     viewportBox?.addEventListener('touchstart', e => {
@@ -543,10 +604,10 @@ export function openFramingStudio({
     }, { passive: true });
     window.addEventListener('touchmove', e => {
       if (isDragging) handlePointerCoords(e);
-    }, { passive: true });
+    }, { passive: true, signal: sig });
     window.addEventListener('touchend', () => {
       isDragging = false;
-    });
+    }, { signal: sig });
 
     // Sliders
     sliderX?.addEventListener('input', e => {
@@ -572,12 +633,9 @@ export function openFramingStudio({
       });
     });
 
-    // Viewport Mode Switchers
+    // Viewport Mode Switchers (Banner)
     overlay.querySelector('#btn-view-desktop')?.addEventListener('click', () => {
       viewportMode = 'desktop';
-      const stage = overlay.querySelector('#simulation-stage-box');
-      if (stage) stage.innerHTML = renderSimulationContent();
-      updateCropViewfinderGeometry();
       renderModalMarkup();
     });
     overlay.querySelector('#btn-view-mobile')?.addEventListener('click', () => {
@@ -589,16 +647,39 @@ export function openFramingStudio({
       renderModalMarkup();
     });
 
+    // Card Ratio Mode Switchers (3:4, 4:5, 1:1)
+    overlay.querySelector('#btn-card-34')?.addEventListener('click', () => {
+      cardRatioMode = '3:4';
+      renderModalMarkup();
+    });
+    overlay.querySelector('#btn-card-45')?.addEventListener('click', () => {
+      cardRatioMode = '4:5';
+      renderModalMarkup();
+    });
+    overlay.querySelector('#btn-card-11')?.addEventListener('click', () => {
+      cardRatioMode = '1:1';
+      renderModalMarkup();
+    });
+
+    const cleanupModal = () => {
+      if (windowAbortController) {
+        windowAbortController.abort();
+        windowAbortController = null;
+      }
+      window.removeEventListener('keydown', escHandler);
+      overlay.remove();
+    };
+
     // Close / Cancel / Apply
     const close = () => {
-      overlay.remove();
+      cleanupModal();
       if (onCancel) onCancel();
     };
 
     overlay.querySelector('#framing-modal-close')?.addEventListener('click', close);
     overlay.querySelector('#framing-modal-cancel')?.addEventListener('click', close);
     overlay.querySelector('#framing-modal-apply')?.addEventListener('click', () => {
-      overlay.remove();
+      cleanupModal();
       if (onSave) {
         onSave({ focalX, focalY, zoom });
       }
@@ -608,16 +689,20 @@ export function openFramingStudio({
     setTimeout(updateCropViewfinderGeometry, 50);
   }
 
-  renderModalMarkup();
-  document.body.appendChild(overlay);
-
   // Close on Escape
   const escHandler = e => {
     if (e.key === 'Escape') {
-      overlay.remove();
+      if (windowAbortController) {
+        windowAbortController.abort();
+        windowAbortController = null;
+      }
       window.removeEventListener('keydown', escHandler);
+      overlay.remove();
       if (onCancel) onCancel();
     }
   };
   window.addEventListener('keydown', escHandler);
+
+  renderModalMarkup();
+  document.body.appendChild(overlay);
 }

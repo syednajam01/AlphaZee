@@ -74,3 +74,38 @@ test('offline settings never show an invented announcement', async () => {
   await act(async () => host.destroy());
   dom.window.close(); globalThis.IS_REACT_ACT_ENVIRONMENT = false;
 });
+
+test('navbar collapses after 2s without touch/interaction and wakes on tap', async () => {
+  const { dom, app } = installDom();
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ announcement_banner_enabled: false }) });
+  let host;
+  try {
+    await act(async () => { host = createHeader(); app.appendChild(host); });
+    assert.equal(host.dataset.navState, 'top');
+    assert.equal(host.dataset.pageScrolled, 'false');
+
+    //Wait 2100ms with no interaction -> collapses to compact
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    assert.equal(host.dataset.navState, 'compact');
+    assert.equal(host.querySelector('.header-panel').getAttribute('inert'), '');
+
+    // Tap (touchstart + touchend with 0 scroll) wakes navbar back to top
+    await act(async () => {
+      window.dispatchEvent(new window.Event('touchstart'));
+      window.dispatchEvent(new window.Event('touchend'));
+    });
+    assert.equal(host.dataset.navState, 'top');
+    assert.equal(host.querySelector('.header-panel').hasAttribute('inert'), false);
+
+    // Overlay lock prevents collapse after 2s
+    document.body.classList.add('has-overlay');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    assert.equal(host.dataset.navState, 'top');
+  } finally {
+    if (host) await act(async () => host.destroy());
+    document.body.classList.remove('has-overlay');
+    dom.window.close();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});

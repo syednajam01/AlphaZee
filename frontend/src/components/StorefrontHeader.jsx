@@ -12,6 +12,8 @@ function Icon({ type }) {
   </svg>;
 }
 
+const IDLE_TIMEOUT_MS = 2000;
+
 export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
   const [mode, setMode] = useState('top');
   const [count, setCount] = useState(() => cart.getState().count);
@@ -21,6 +23,8 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const panel = useRef(null), announcement = useRef(null);
   const controller = useRef(createHeaderScroll());
+  const idleTimer = useRef(null);
+  const modeRef = useRef(mode);
   const compact = mode === 'compact';
   const banner = settings?.announcement_banner_enabled !== false && settings?.announcement_banner_text;
   const bannerText = caps.testMode ? `AlphaZee SAMPLE / TEST: ${banner || 'no real orders'}` : banner;
@@ -66,6 +70,7 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
   }, [host, settings, caps.testMode, bannerText]);
 
   useLayoutEffect(() => {
+    modeRef.current = mode;
     host.dataset.navState = mode;
     if (typeof document !== 'undefined' && document.body) {
       document.body.dataset.navCompact = (mode === 'compact') ? 'true' : 'false';
@@ -74,29 +79,136 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
 
   useEffect(() => {
     let frame = 0;
-    const locked = () => document.body.classList.contains('has-overlay') || host.contains(document.activeElement) && document.activeElement.matches(':focus-visible');
-    const reset = () => setMode(controller.current.reset(window.scrollY));
+    let touchStartScrollY = 0;
+    let touchMoved = false;
+
+    const locked = () =>
+      document.body.classList.contains('has-overlay') ||
+      document.getElementById('mobile-nav-drawer')?.classList.contains('is-open') === true ||
+      (host.contains(document.activeElement) && document.activeElement.matches(':focus-visible'));
+
+    const syncPageScrolled = () => {
+      host.dataset.pageScrolled = window.scrollY > 24 ? 'true' : 'false';
+    };
+
+    const clearIdleTimer = () => {
+      if (idleTimer.current) {
+        clearTimeout(idleTimer.current);
+        idleTimer.current = null;
+      }
+    };
+
+    const scheduleIdleTimer = () => {
+      clearIdleTimer();
+      idleTimer.current = setTimeout(() => {
+        idleTimer.current = null;
+        if (!locked()) {
+          setMode('compact');
+        }
+      }, IDLE_TIMEOUT_MS);
+    };
+
+    const wakeAndSchedule = () => {
+      syncPageScrolled();
+      const nextMode = controller.current.reset(window.scrollY);
+      setMode(nextMode);
+      scheduleIdleTimer();
+    };
+
+    const reset = () => {
+      wakeAndSchedule();
+    };
+
     const scroll = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        setMode(controller.current.update(window.scrollY, document.documentElement.scrollHeight - window.innerHeight, locked()));
+        syncPageScrolled();
+        const nextMode = controller.current.update(window.scrollY, document.documentElement.scrollHeight - window.innerHeight, locked());
+        setMode(nextMode);
+        if (nextMode === 'compact') {
+          clearIdleTimer();
+        } else {
+          scheduleIdleTimer();
+        }
       });
     };
+
+    const onTouchStart = () => {
+      touchStartScrollY = window.scrollY;
+      touchMoved = false;
+      if (modeRef.current !== 'compact') {
+        scheduleIdleTimer();
+      }
+    };
+
+    const onTouchMove = () => {
+      touchMoved = true;
+      if (modeRef.current !== 'compact') {
+        scheduleIdleTimer();
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (!touchMoved && Math.abs(window.scrollY - touchStartScrollY) < 6) {
+        wakeAndSchedule();
+      }
+    };
+
+    const onPointerInteraction = event => {
+      if (event.type === 'pointermove' || event.type === 'pointerdown') {
+        if (event.pointerType && event.pointerType !== 'mouse') return;
+      }
+      wakeAndSchedule();
+    };
+
+    const onWheel = event => {
+      if (event.deltaY < 0) {
+        wakeAndSchedule();
+      } else if (modeRef.current !== 'compact') {
+        scheduleIdleTimer();
+      }
+    };
+
+    const onKeyDown = () => {
+      wakeAndSchedule();
+    };
+
     const route = event => { setActive(event.detail); reset(); };
     const overlays = new MutationObserver(() => {
       setMenuOpen(document.getElementById('mobile-nav-drawer')?.classList.contains('is-open') === true);
       reset();
     });
+
     overlays.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-    host.addEventListener('focusin', reset); host.addEventListener('alphazee:header-route', route);
+    host.addEventListener('focusin', reset);
+    host.addEventListener('alphazee:header-route', route);
     window.addEventListener('scroll', scroll, { passive: true });
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('pointerdown', onPointerInteraction, { passive: true });
+    window.addEventListener('pointermove', onPointerInteraction, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('keydown', onKeyDown, { passive: true });
     for (const event of ['resize', 'pageshow', 'hashchange']) window.addEventListener(event, reset);
+
     reset();
+
     return () => {
-      cancelAnimationFrame(frame); overlays.disconnect();
-      host.removeEventListener('focusin', reset); host.removeEventListener('alphazee:header-route', route);
+      cancelAnimationFrame(frame);
+      clearIdleTimer();
+      overlays.disconnect();
+      host.removeEventListener('focusin', reset);
+      host.removeEventListener('alphazee:header-route', route);
       window.removeEventListener('scroll', scroll);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('pointerdown', onPointerInteraction);
+      window.removeEventListener('pointermove', onPointerInteraction);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
       for (const event of ['resize', 'pageshow', 'hashchange']) window.removeEventListener(event, reset);
     };
   }, [host]);

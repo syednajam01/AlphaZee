@@ -15,6 +15,7 @@
   --nav-pill-max-width: 1140px;
   --nav-pill-height: 56px;
   --nav-floating-top: 14px;
+  --nav-active-ann: var(--nav-announcement-height, 0px);
   position: sticky;
   top: var(--lab-notice-height, 0px);
   left: 0;
@@ -29,11 +30,15 @@
   overflow: visible;
 }
 
+.site-header[data-page-scrolled="true"] {
+  --nav-active-ann: 0px;
+}
+
 /* Floating "In Air" Island Navbar */
 .site-header .header-panel {
   pointer-events: auto;
   position: absolute;
-  top: calc(var(--lab-notice-height, 0px) + var(--nav-announcement-height, 0px) + var(--nav-floating-top));
+  top: calc(var(--lab-notice-height, 0px) + var(--nav-active-ann, 0px) + var(--nav-floating-top));
   left: 50%;
   transform: translateX(-50%) translateY(0);
   width: min(var(--nav-pill-max-width), calc(100% - 32px));
@@ -44,6 +49,7 @@
   box-shadow: 0 12px 32px -4px rgba(20, 35, 25, 0.08), 0 4px 12px -2px rgba(20, 35, 25, 0.04);
   overflow: hidden;
   transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1),
+              top 260ms cubic-bezier(0.16, 1, 0.3, 1),
               opacity 260ms ease,
               visibility 300ms,
               box-shadow 260ms ease;
@@ -76,7 +82,7 @@
   z-index: 2;
   position: absolute;
   left: calc(50% - min(var(--nav-pill-max-width), calc(100% - 32px)) / 2 + 18px);
-  top: calc(var(--lab-notice-height, 0px) + var(--nav-floating-top) + var(--nav-announcement-height, 0px) + (var(--nav-pill-height) - 44px) / 2);
+  top: calc(var(--lab-notice-height, 0px) + var(--nav-floating-top) + var(--nav-active-ann, 0px) + (var(--nav-pill-height) - 44px) / 2);
   transition: top 320ms cubic-bezier(0.16, 1, 0.3, 1),
               left 320ms cubic-bezier(0.16, 1, 0.3, 1),
               transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -93,9 +99,9 @@
   display: none;
 }
 
-/* Scrolled Compact State: Standalone AZ Logo with NO BACKGROUND */
+/* Scrolled / Idle Compact State: Standalone AZ Logo with NO BACKGROUND */
 .site-header[data-nav-state="compact"] #header-logo-slot {
-  top: calc(var(--lab-notice-height, 0px) + max(8px, env(safe-area-inset-top, 0px)));
+  top: calc(var(--lab-notice-height, 0px) + var(--nav-active-ann, 0px) + max(8px, env(safe-area-inset-top, 0px)));
   left: max(16px, env(safe-area-inset-left, 0px));
 }
 
@@ -146,11 +152,11 @@
   }
   .site-header #header-logo-slot {
     left: calc(50% - (100% - 24px) / 2 + 12px);
-    top: calc(var(--lab-notice-height, 0px) + var(--nav-floating-top) + var(--nav-announcement-height, 0px) + (var(--nav-pill-height) - 44px) / 2);
+    top: calc(var(--lab-notice-height, 0px) + var(--nav-floating-top) + var(--nav-active-ann, 0px) + (var(--nav-pill-height) - 44px) / 2);
   }
   .site-header[data-nav-state="compact"] #header-logo-slot {
     left: max(12px, env(safe-area-inset-left, 0px));
-    top: calc(var(--lab-notice-height, 0px) + max(8px, env(safe-area-inset-top, 0px)));
+    top: calc(var(--lab-notice-height, 0px) + var(--nav-active-ann, 0px) + max(8px, env(safe-area-inset-top, 0px)));
   }
   .site-header .container {
     padding-left: 12px;
@@ -219,6 +225,7 @@
   z-index: 1;
   pointer-events: auto;
   box-sizing: border-box;
+  transition: transform 260ms ease, opacity 200ms ease, visibility 260ms;
 }
 
 .announcement-bar a {
@@ -227,12 +234,11 @@
   text-underline-offset: 3px;
 }
 
-.site-header[data-nav-state="compact"] .announcement-bar {
+.site-header[data-page-scrolled="true"] .announcement-bar {
   transform: translateY(-100%);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: transform 260ms ease, opacity 200ms ease, visibility 260ms;
 }
 
 .site-header .container {

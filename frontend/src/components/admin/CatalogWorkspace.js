@@ -1084,7 +1084,7 @@ export function mountCatalogSection(section, container, context) {
                     <select id="catalog-select-front"></select>
                   </label>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
-                    <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-front" style="display: none;">🎯 Frame Card (9:16)</button>
+                    <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-front" style="display: none;">Frame Card (3:4)</button>
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-clear-front">Clear front image</button>
                   </div>
                 </div>
@@ -1098,7 +1098,7 @@ export function mountCatalogSection(section, container, context) {
                     <select id="catalog-select-hover"></select>
                   </label>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
-                    <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-hover" style="display: none;">🎯 Frame Card (9:16)</button>
+                    <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-hover" style="display: none;">Frame Card (3:4)</button>
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-clear-hover">Clear hover image</button>
                   </div>
                 </div>
@@ -1349,8 +1349,8 @@ export function mountCatalogSection(section, container, context) {
       openFramingStudio({
         mediaUrl: frontAsset.url,
         isVideo: false,
-        title: 'Card Front (9:16) Framing Studio',
-        aspectRatio: '9:16',
+        title: 'Card Front (3:4 Portrait) Framing Studio',
+        aspectRatio: '3:4',
         initialFocalX: frontLink.focal_x ?? 50,
         initialFocalY: frontLink.focal_y ?? 50,
         initialZoom: frontLink.zoom_scale ?? 1.0,
@@ -1380,8 +1380,8 @@ export function mountCatalogSection(section, container, context) {
       openFramingStudio({
         mediaUrl: hoverAsset.url,
         isVideo: false,
-        title: 'Card Hover (9:16) Framing Studio',
-        aspectRatio: '9:16',
+        title: 'Card Hover (3:4 Portrait) Framing Studio',
+        aspectRatio: '3:4',
         initialFocalX: hoverLink.focal_x ?? 50,
         initialFocalY: hoverLink.focal_y ?? 50,
         initialZoom: hoverLink.zoom_scale ?? 1.0,
@@ -1962,7 +1962,7 @@ export function mountCatalogSection(section, container, context) {
               ${collection.image_url ? `<img src="${esc(collection.image_url)}" class="collection-preview-thumb" style="object-position: ${colFocalX}% ${colFocalY}%; transform: scale(${colZoom});">` : '<span class="collection-preview-empty">No primary image</span>'}
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-col-frame-primary" style="margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem;">
-              🎯 Frame Card Front (9:16)
+              Frame Card Front (4:5)
             </button>
           </div>
           <div class="collection-image-field-wrap">
@@ -1975,7 +1975,7 @@ export function mountCatalogSection(section, container, context) {
               ${collection.hover_image_url ? `<img src="${esc(collection.hover_image_url)}" class="collection-preview-thumb" style="object-position: ${colHoverFocalX}% ${colHoverFocalY}%; transform: scale(${colHoverZoom});">` : '<span class="collection-preview-empty">No hover image</span>'}
             </div>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-col-frame-hover" style="margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem;">
-              🎯 Frame Card Hover (9:16)
+              Frame Card Hover (4:5)
             </button>
           </div>
         </div>
@@ -2087,8 +2087,8 @@ export function mountCatalogSection(section, container, context) {
       openFramingStudio({
         mediaUrl: url,
         isVideo: false,
-        title: 'Collection Front Card (9:16) Framing Studio',
-        aspectRatio: '9:16',
+        title: 'Collection Front Card (4:5 Editorial) Framing Studio',
+        aspectRatio: '4:5',
         initialFocalX: colFocalX,
         initialFocalY: colFocalY,
         initialZoom: colZoom,
@@ -2123,8 +2123,8 @@ export function mountCatalogSection(section, container, context) {
       openFramingStudio({
         mediaUrl: url,
         isVideo: false,
-        title: 'Collection Hover Card (9:16) Framing Studio',
-        aspectRatio: '9:16',
+        title: 'Collection Hover Card (4:5 Editorial) Framing Studio',
+        aspectRatio: '4:5',
         initialFocalX: colHoverFocalX,
         initialFocalY: colHoverFocalY,
         initialZoom: colHoverZoom,
@@ -2741,12 +2741,13 @@ export function mountCatalogSection(section, container, context) {
       btn.addEventListener('click', () => {
         const asset = libraryAssets.find(a => a.id === btn.dataset.frameAsset);
         if (!asset || !asset.url) return;
-        const isWidescreen = asset.kind === 'video' || (asset.width && asset.height && asset.width >= asset.height);
+        const isWidescreen = asset.kind === 'video' || (asset.width && asset.height && asset.width > asset.height * 1.15);
+        const isSquare = !isWidescreen && asset.width && asset.height && Math.abs(asset.width - asset.height) / Math.max(asset.width, asset.height) < 0.08;
         openFramingStudio({
           mediaUrl: asset.url,
           isVideo: asset.kind === 'video',
           title: `Framing Studio: ${asset.original_name}`,
-          aspectRatio: isWidescreen ? '16:9' : '9:16',
+          aspectRatio: isWidescreen ? '16:9' : (isSquare ? '1:1' : '3:4'),
           initialFocalX: asset.focal_x ?? 50,
           initialFocalY: asset.focal_y ?? 50,
           initialZoom: asset.zoom_scale ?? 1.0,
