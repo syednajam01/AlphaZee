@@ -1097,8 +1097,14 @@ body.lightbox-open .mobile-purchase-bar,
   animation: mediaShimmerAnim 1.6s infinite ease-in-out !important;
 }
 
-.media-loaded {
+.media-loaded:not(.product-card-img):not(.collection-img):not(.product-related-img) {
   animation: fadeInMedia 0.18s ease-in-out forwards;
+}
+
+.media-loaded.product-card-img,
+.media-loaded.collection-img,
+.media-loaded.product-related-img {
+  animation: none;
 }
 
 @keyframes fadeInMedia {

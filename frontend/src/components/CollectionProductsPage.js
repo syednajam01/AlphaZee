@@ -1,6 +1,7 @@
 import { fetchCollections, fetchProducts } from '../utils/api.js';
 import { formatDisplayPrice } from '../utils/money.js';
-import { escapeHtml, sanitizeMediaUrl, createSafeImageElement, toVariantUrl } from '../utils/dom.js';
+import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
+import { mountCardHoverMedia } from '../utils/productMedia.js';
 
 export function createCollectionProductsPage({ onOpenProductModal, onNavigate }) {
   const container = document.createElement('div');
@@ -124,56 +125,13 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
 
     // Prepend product images
     products.forEach(product => {
-      const card = container.querySelector(`#col-product-${product.id}`);
-      const wrapper = card?.querySelector('.product-card-img-wrapper');
-      if (wrapper && !wrapper.querySelector('.product-card-img')) {
-        const hoverUrl = product.hover_image_url || product.secondary_image_url || null;
-
-        const primaryImg = createSafeImageElement({
-          src: toVariantUrl(product.image_url, 'card'),
-          fallback: '/images/storefront-empty.svg',
-          alt: product.image_alt || product.title || 'Product',
-          className: 'product-card-img product-card-img-primary' + (hoverUrl ? ' has-secondary' : ''),
-          loading: 'lazy',
-          shimmer: true,
-          width: 320,
-          height: 426,
-        });
-        const fx = product.focal_x != null ? product.focal_x : 50;
-        const fy = product.focal_y != null ? product.focal_y : 50;
-        const zm = product.zoom_scale != null ? product.zoom_scale : 1.0;
-        if (primaryImg.style?.setProperty) {
-          primaryImg.style.setProperty('--card-focal', `${fx}% ${fy}%`);
-          primaryImg.style.setProperty('--card-zoom', String(zm));
-        } else if (primaryImg.style) {
-          primaryImg.style['--card-focal'] = `${fx}% ${fy}%`;
-          primaryImg.style['--card-zoom'] = String(zm);
-        }
-        wrapper.appendChild(primaryImg);
-
-        if (hoverUrl) {
-          const secondaryImg = createSafeImageElement({
-            src: toVariantUrl(hoverUrl, 'card'),
-            alt: `${product.title} alternate view`,
-            className: 'product-card-img product-card-img-secondary',
-            loading: 'lazy',
-            shimmer: true,
-            width: 320,
-            height: 426,
-          });
-          const h_fx = product.hover_focal_x != null ? product.hover_focal_x : 50;
-          const h_fy = product.hover_focal_y != null ? product.hover_focal_y : 50;
-          const h_zm = product.hover_zoom_scale != null ? product.hover_zoom_scale : 1.0;
-          if (secondaryImg.style?.setProperty) {
-            secondaryImg.style.setProperty('--card-hover-focal', `${h_fx}% ${h_fy}%`);
-            secondaryImg.style.setProperty('--card-hover-zoom', String(h_zm));
-          } else if (secondaryImg.style) {
-            secondaryImg.style['--card-hover-focal'] = `${h_fx}% ${h_fy}%`;
-            secondaryImg.style['--card-hover-zoom'] = String(h_zm);
-          }
-          wrapper.appendChild(secondaryImg);
-        }
-      }
+      const wrapper = container.querySelector(`#col-product-${product.id} .product-card-img-wrapper`);
+      mountCardHoverMedia(wrapper, product, {
+        baseClass: 'product-card-img',
+        width: 320,
+        height: 426,
+        fallbackAlt: 'Product',
+      });
     });
 
     // Wire up events

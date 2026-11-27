@@ -1,5 +1,6 @@
 import { fetchCollections, fetchPublicStoreSettings } from '../utils/api.js';
-import { escapeHtml, sanitizeMediaUrl, createSafeImageElement, toVariantUrl } from '../utils/dom.js';
+import { escapeHtml } from '../utils/dom.js';
+import { mountCardHoverMedia } from '../utils/productMedia.js';
 
 export function createCollectionsSection(onSelectCollection, { limit = 3, onNavigate } = {}) {
   const section = document.createElement('section');
@@ -68,6 +69,7 @@ export function createCollectionsSection(onSelectCollection, { limit = 3, onNavi
 
         return `
           <a href="${targetHref}" class="collection-card" data-collection="${safeId}" data-slug="${escapeHtml(targetSlug)}">
+            <div class="collection-card-media"></div>
             <div class="collection-card-overlay"></div>
             <div class="collection-card-content">
               <span class="collection-caption">The collection</span>
@@ -86,30 +88,13 @@ export function createCollectionsSection(onSelectCollection, { limit = 3, onNavi
       }).join('');
 
       displayList.forEach(col => {
-        const card = grid.querySelector(`[data-collection="${col.id}"]`);
-        if (card) {
-          const colImg = createSafeImageElement({
-            src: toVariantUrl(col.image_url, 'card'),
-            fallback: '/images/storefront-empty.svg',
-            alt: col.name || 'Collection',
-            className: 'collection-img',
-            loading: 'lazy',
-            shimmer: true,
-            width: 450,
-            height: 800,
-          });
-          const fx = col.focal_x != null ? col.focal_x : 50;
-          const fy = col.focal_y != null ? col.focal_y : 50;
-          const zm = col.zoom_scale != null ? col.zoom_scale : 1.0;
-          if (colImg.style?.setProperty) {
-            colImg.style.setProperty('--card-focal', `${fx}% ${fy}%`);
-            colImg.style.setProperty('--card-zoom', String(zm));
-          } else if (colImg.style) {
-            colImg.style['--card-focal'] = `${fx}% ${fy}%`;
-            colImg.style['--card-zoom'] = String(zm);
-          }
-          card.prepend(colImg);
-        }
+        const mediaHost = grid.querySelector(`[data-collection="${col.id}"] .collection-card-media`);
+        mountCardHoverMedia(mediaHost, col, {
+          baseClass: 'collection-img',
+          width: 450,
+          height: 562,
+          fallbackAlt: 'Collection',
+        });
       });
 
       if (moreContainer) {

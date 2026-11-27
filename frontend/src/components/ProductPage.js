@@ -4,7 +4,7 @@ import { capabilities } from '../utils/capabilities.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
-import { variantImage } from '../utils/productMedia.js';
+import { variantImage, resolveDistinctHoverUrl } from '../utils/productMedia.js';
 import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
@@ -388,7 +388,8 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
             const pPrice = extractPriceMinor(p.min_price_minor ?? p.min_price);
             const pDisplayPrice = formatDisplayPrice(pPrice);
             const pImg = sanitizeMediaUrl(p.image_url, '');
-            const pHoverImg = sanitizeMediaUrl(p.hover_image_url || p.secondary_image_url, '');
+            const distinctHover = resolveDistinctHoverUrl(p);
+            const pHoverImg = distinctHover ? sanitizeMediaUrl(distinctHover, '') : '';
             return `
               <a href="/products/${encodeURIComponent(p.slug)}" data-nav="/products/${encodeURIComponent(p.slug)}" class="product-related-card">
                 <div class="product-related-media ${pHoverImg ? 'has-hover' : ''}">

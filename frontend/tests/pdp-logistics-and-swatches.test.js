@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveColorSwatch, buildLiveLogistics } from '../src/utils/storeLogistics.js';
+import { resolveDistinctHoverUrl } from '../src/utils/productMedia.js';
 import { storeConfig } from '../src/data/store-config.js';
 
 describe('PDP Logistics & Swatch Helpers', () => {
@@ -61,6 +62,17 @@ describe('PDP Logistics & Swatch Helpers', () => {
 
     assert.match(pdpCss, /\.product-related-card:hover \.product-related-img-hover\s*\{[^}]*opacity:\s*1;\s*transform:\s*none;/s);
     assert.match(pdpCss, /\.product-related-card:hover \.product-related-img-primary:not\(\.has-hover\)\s*\{[^}]*scale\(1\.04\)/s);
+    assert.match(pdpCss, /\.media-loaded\.product-card-img[\s\S]*animation:\s*none;/s);
+
+    assert.match(storefrontCss, /\.storefront \.collection-card:hover \.collection-img-secondary\s*\{[^}]*opacity:\s*1\s*!important;\s*transform:\s*scale\(var\(--card-hover-zoom,\s*1\)\)\s*!important;/s);
+    assert.match(storefrontCss, /\.storefront \.collection-card:hover \.collection-img-primary:not\(\.has-secondary\)\s*\{[^}]*scale\(calc\(var\(--card-zoom,\s*1\)\s*\*\s*1\.03\)\)/s);
+  });
+
+  it('distinguishes genuine second hover images/crops from duplicate single-image records', () => {
+    assert.equal(resolveDistinctHoverUrl({ image_url: '/a.jpg', hover_image_url: null }), null);
+    assert.equal(resolveDistinctHoverUrl({ image_url: '/a.jpg', hover_image_url: '/a.jpg', focal_x: 50, focal_y: 50, zoom_scale: 1, hover_focal_x: 50, hover_focal_y: 50, hover_zoom_scale: 1 }), null);
+    assert.equal(resolveDistinctHoverUrl({ image_url: '/a.jpg', hover_image_url: '/a.jpg', focal_x: 50, zoom_scale: 1, hover_focal_x: 30, hover_zoom_scale: 1 }), '/a.jpg');
+    assert.equal(resolveDistinctHoverUrl({ image_url: '/a.jpg', hover_image_url: '/b.jpg' }), '/b.jpg');
   });
 });
 

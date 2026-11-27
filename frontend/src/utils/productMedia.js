@@ -1,4 +1,74 @@
-import { sanitizeMediaUrl } from './dom.js';
+import { sanitizeMediaUrl, createSafeImageElement, toVariantUrl } from './dom.js';
+
+function applyCardFraming(img, focalVar, zoomVar, fx, fy, zm) {
+  const safeFx = fx != null ? fx : 50;
+  const safeFy = fy != null ? fy : 50;
+  const safeZm = zm != null ? zm : 1.0;
+  if (img.style?.setProperty) {
+    img.style.setProperty(focalVar, `${safeFx}% ${safeFy}%`);
+    img.style.setProperty(zoomVar, String(safeZm));
+  } else if (img.style) {
+    img.style[focalVar] = `${safeFx}% ${safeFy}%`;
+    img.style[zoomVar] = String(safeZm);
+  }
+}
+
+/**
+ * Determine whether a catalog card has a distinct second view (different image or crop)
+ * so duplicate primary/hover URLs with identical framing fall back to single-image zoom.
+ */
+export function resolveDistinctHoverUrl(item) {
+  if (!item) return null;
+  const rawHover = item.hover_image_url || item.secondary_image_url || null;
+  if (!rawHover) return null;
+  const framingDiffers =
+    (item.hover_focal_x != null && item.hover_focal_x !== (item.focal_x ?? 50)) ||
+    (item.hover_focal_y != null && item.hover_focal_y !== (item.focal_y ?? 50)) ||
+    (item.hover_zoom_scale != null && Number(item.hover_zoom_scale) !== Number(item.zoom_scale ?? 1));
+  if (rawHover === item.image_url && !framingDiffers) return null;
+  return rawHover;
+}
+
+/**
+ * Mount primary and optional secondary hover card media onto a card media wrapper.
+ */
+export function mountCardHoverMedia(wrapper, item, {
+  baseClass = 'product-card-img',
+  width = 320,
+  height = 426,
+  fallbackAlt = 'Product',
+} = {}) {
+  if (!wrapper || wrapper.querySelector(`.${baseClass}`)) return;
+  const hoverUrl = resolveDistinctHoverUrl(item);
+  const title = item.name || item.title || fallbackAlt;
+
+  const primaryImg = createSafeImageElement({
+    src: toVariantUrl(item.image_url, 'card'),
+    fallback: '/images/storefront-empty.svg',
+    alt: item.image_alt || title,
+    className: `${baseClass} ${baseClass}-primary${hoverUrl ? ' has-secondary' : ''}`,
+    loading: 'lazy',
+    shimmer: true,
+    width,
+    height,
+  });
+  applyCardFraming(primaryImg, '--card-focal', '--card-zoom', item.focal_x, item.focal_y, item.zoom_scale);
+  wrapper.appendChild(primaryImg);
+
+  if (hoverUrl) {
+    const secondaryImg = createSafeImageElement({
+      src: toVariantUrl(hoverUrl, 'card'),
+      alt: `${title} alternate view`,
+      className: `${baseClass} ${baseClass}-secondary`,
+      loading: 'lazy',
+      shimmer: false,
+      width,
+      height,
+    });
+    applyCardFraming(secondaryImg, '--card-hover-focal', '--card-hover-zoom', item.hover_focal_x, item.hover_focal_y, item.hover_zoom_scale);
+    wrapper.appendChild(secondaryImg);
+  }
+}
 
 export function mediaForVariant(product, variantId) {
   const seenAssets = new Set();
