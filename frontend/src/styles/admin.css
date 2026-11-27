@@ -647,7 +647,13 @@ body.admin-body-lock {
   border: 1px solid var(--admin-border-hairline);
   border-radius: var(--admin-radius-control);
 }
-.catalog-upload-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(80px, 150px); gap: 10px; padding: 12px 0; overflow-wrap: anywhere; }
+.catalog-upload-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 150px); gap: 10px; padding: 12px 0; overflow-wrap: anywhere; }
+.catalog-upload-row > img, .catalog-upload-row > video { max-width: 100%; }
+.catalog-upload-message { grid-column: 1 / -1; margin: 0; white-space: pre-wrap; }
+.catalog-upload-message[role="alert"] { color: #fca5a5; }
+@media (max-width: 600px) {
+  .catalog-upload-row { grid-template-columns: minmax(0, 1fr); }
+}
 .catalog-upload-row progress { width: 100%; accent-color: var(--admin-accent-bright); }
 #catalog-status { white-space: pre-wrap; color: var(--admin-accent-bright); overflow-wrap: anywhere; }
 #catalog-status.catalog-error { color: #f87171; }

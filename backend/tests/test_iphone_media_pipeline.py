@@ -63,6 +63,20 @@ def test_heif_image_upload_normalization_and_variants(admin_client, client):
         assert len(var_res.content) > 0
 
 
+def test_heif_container_with_alternate_still_and_phone_mime(admin_client):
+    data = io.BytesIO()
+    primary = Image.new('RGB', (64, 96), 'blue')
+    alternate = Image.new('RGB', (16, 24), 'red')
+    primary.save(data, format='HEIF', save_all=True, append_images=[alternate])
+    with Image.open(data) as decoded:
+        assert decoded.n_frames == 2
+    response = admin_client.post('/api/v1/admin/media', files={
+        'file': ('IMG_0124.HEIF', data.getvalue(), 'image/heif-sequence'),
+    })
+    assert response.status_code == 201, response.text
+    assert (response.json()['width'], response.json()['height']) == (64, 96)
+
+
 def test_pixel_limit_allows_48mp_and_rejects_over_65mp(admin_client, monkeypatch):
     """Verify 48MP images (6048x8064) pass under 65MP, but >65MP images are rejected."""
     # Temporarily set limit to 2000 pixels to test boundary logic quickly
@@ -187,5 +201,9 @@ def test_iphone_multi_stream_video_probe_and_transcode_parameters(monkeypatch, t
     assert '-map' in t_cmd and '0:0' in t_cmd
     assert '-map' in t_cmd and '0:1' in t_cmd
     assert '-dn' in t_cmd and '-sn' in t_cmd
-    assert 'scale=\'min(1920,iw)\':-2:force_original_aspect_ratio=decrease,out_color_matrix=bt709,format=yuv420p' in t_cmd
+    filters = t_cmd[t_cmd.index('-vf') + 1]
+    assert "h='min(1920,ih)'" in filters
+    assert 'tonemap=tonemap=mobius' in filters
+    assert t_cmd[t_cmd.index('-fpsmax') + 1] == '30'
+    assert media_storage.upload_type('IMG_0125.MOV', 'video/x-quicktime')[0] == 'video'
 

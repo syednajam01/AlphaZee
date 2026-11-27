@@ -90,7 +90,7 @@ export function mountCatalogSection(section, container, context) {
   let prodHeadingsLoaded = false;
   let prodHeadingsSaving = false;
   let prodHeadingsAlert = '';
-  const controllers = new Set(), objectUrls = new Set();
+  const controllers = new Set();
   const queue = [];
   let uploading = false;
   const current = () => alive && context.isCurrent();
@@ -2209,9 +2209,7 @@ export function mountCatalogSection(section, container, context) {
     query('#catalog-file-input').addEventListener('change', event => {
       const files = [...(event.target.files || [])]; event.target.value = '';
       for (const file of files) {
-        let url = '';
-        try { url = URL.createObjectURL(file); objectUrls.add(url); } catch {}
-        queue.push({ file, url, state: 'queued', progress: 0, controller: null, message: '' });
+        queue.push({ file, state: 'queued', progress: 0, controller: null, message: '' });
       }
       if (files.length) markDirty();
       renderQueue(); processQueue(onAccepted);
@@ -2220,15 +2218,14 @@ export function mountCatalogSection(section, container, context) {
   }
   function renderQueue() {
     const node = query('#catalog-upload-queue'); if (!node || !current()) return;
-    node.innerHTML = queue.map((item, index) => `<article class="catalog-upload-row">${item.asset ? preview(item.asset) : item.url ? (item.file.type.startsWith('video/') ? `<video controls preload="metadata" src="${esc(item.url)}" aria-label="Local video preview"></video>` : `<img src="${esc(item.url)}" alt="Local preview of ${esc(item.file.name)}">`) : ''}<span>${esc(item.file.name)}</span><progress max="100" value="${item.progress}" aria-label="Upload ${esc(item.file.name)}"></progress>
-      <span>${esc(item.state === 'uploading' && item.progress === 100 ? 'Validating on server…' : item.state)} ${esc(item.message)}</span>
+    node.innerHTML = queue.map((item, index) => `<article class="catalog-upload-row">${item.asset ? preview(item.asset) : ''}<span>${esc(item.file.name)}</span><progress max="100" value="${item.progress}" aria-label="Upload ${esc(item.file.name)}"></progress>
+      <p class="catalog-upload-message" ${item.state === 'failed' ? 'role="alert"' : ''}>${esc(item.message || (item.state === 'uploading' && item.progress === 100 ? 'Processing on the server…' : item.state))}</p>
       ${['queued', 'uploading'].includes(item.state) ? button('Cancel upload', '', `data-upload-cancel="${index}"`) : ''}
-      ${['failed', 'canceled'].includes(item.state) ? button('Retry upload', '', `data-upload-retry="${index}"`) : ''}</article>`).join('');
+      ${item.state === 'canceled' || (item.state === 'failed' && item.retryable) ? button('Retry upload', '', `data-upload-retry="${index}"`) : ''}</article>`).join('');
     node.querySelectorAll('[data-upload-cancel]').forEach(control => control.addEventListener('click', () => {
       const item = queue[Number(control.dataset.uploadCancel)];
       if (item.asset) return;
       item.state = 'canceled'; item.controller?.abort();
-      if (item.url) { URL.revokeObjectURL(item.url); objectUrls.delete(item.url); item.url = ''; }
       renderQueue();
     }));
     node.querySelectorAll('[data-upload-retry]').forEach(control => control.addEventListener('click', () => {
@@ -2260,12 +2257,15 @@ export function mountCatalogSection(section, container, context) {
           const accepted = await api.uploadOwnerMedia(item.file, { signal: item.controller.signal, onProgress: percent => { item.progress = percent; renderQueue(); } });
           item.state = 'accepted'; item.progress = 100; item.message = 'Saved in library'; item.asset = accepted;
           renderQueue();
-          if (item.url) { URL.revokeObjectURL(item.url); objectUrls.delete(item.url); item.url = ''; }
           if (current()) {
             try { await afterUpload?.(accepted); }
             catch (error) { status(`File was accepted. Library refresh failed: ${error.message}`, true); }
           }
-        } catch (error) { item.state = error.name === 'AbortError' ? 'canceled' : 'failed'; item.message = catalogError(error); }
+        } catch (error) {
+          item.state = error.name === 'AbortError' ? 'canceled' : 'failed';
+          item.retryable = error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
+          item.message = catalogError(error);
+        }
         finally { controllers.delete(item.controller); item.controller = null; renderQueue(); }
       }
     } finally { uploading = false; if (current() && section === 'media' && queue.every(item => item.state === 'accepted')) context.setDirty(posterDrafts.size > 0); }
@@ -2392,9 +2392,7 @@ export function mountCatalogSection(section, container, context) {
       const files = [...(event.target.files || [])];
       event.target.value = '';
       for (const file of files) {
-        let url = '';
-        try { url = URL.createObjectURL(file); objectUrls.add(url); } catch {}
-        queue.push({ file, url, state: 'queued', progress: 0, controller: null, message: '' });
+        queue.push({ file, state: 'queued', progress: 0, controller: null, message: '' });
       }
       renderQueue();
       processQueue(async () => {
@@ -3243,5 +3241,5 @@ export function mountCatalogSection(section, container, context) {
   }
 
   const ready = section === 'products' ? products() : section === 'collections' ? collectionList() : section === 'hero' ? heroPlaylist() : mediaLibrary();
-  return { ready, destroy() { alive = false; stockViews.forEach(v => v.destroy()); controllers.forEach(c => c.abort()); objectUrls.forEach(url => URL.revokeObjectURL(url)); objectUrls.clear(); } };
+  return { ready, destroy() { alive = false; stockViews.forEach(v => v.destroy()); controllers.forEach(c => c.abort()); } };
 }

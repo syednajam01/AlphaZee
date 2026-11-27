@@ -64,6 +64,9 @@ CONTENT_TYPE_ALIASES = {
     '.webm': {'video/webm', 'video/x-matroska', 'application/octet-stream'},
 }
 
+HEIF_MIME_TYPES = {'image/heic-sequence', 'image/heif-sequence', 'image/x-heic', 'image/x-heif'}
+QUICKTIME_MIME_TYPES = {'video/x-quicktime', 'video/mov', 'video/x-mov'}
+
 
 def low_priority_cmd(command: list[str]) -> list[str]:
     """Prefix CPU/IO intensive tasks with lowest scheduling priority on POSIX."""
@@ -227,8 +230,13 @@ def upload_type(filename, declared_type):
     if extension not in TYPES:
         raise CatalogError('unsupported_media', 'Upload JPEG, PNG, WebP, HEIC, ProRAW DNG, MP4, MOV, or WebM')
     allowed = CONTENT_TYPE_ALIASES.get(extension, {TYPES[extension][0]})
+    if extension in ('.heic', '.heif', '.jpg', '.jpeg'):
+        allowed = allowed | HEIF_MIME_TYPES
+    if extension in ('.mov', '.mp4'):
+        allowed = allowed | QUICKTIME_MIME_TYPES
+    declared_type = (declared_type or '').split(';', 1)[0].strip().lower()
     if declared_type and declared_type not in allowed and declared_type != 'application/octet-stream':
-        raise CatalogError('unsupported_media', 'Upload with a matching content type')
+        raise CatalogError('unsupported_media', 'The file type reported by your device does not match the filename. Select the original camera file again.')
     kind = 'image' if extension not in {'.mp4', '.webm', '.mov'} else 'video'
     return kind, extension, IMAGE_LIMIT if kind == 'image' else VIDEO_LIMIT
 
@@ -243,8 +251,10 @@ def _probe(command, timeout):
         return result.stdout
     except FileNotFoundError:
         raise CatalogError('video_validator_unavailable', 'Video validation requires ffmpeg and ffprobe. Use the Docker API.', 503) from None
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-        raise CatalogError('invalid_video', 'Video could not be safely decoded within the processing limit') from None
+    except subprocess.TimeoutExpired:
+        raise CatalogError('video_processing_timeout', 'Video processing timed out. Trim the clip and upload it again.') from None
+    except subprocess.CalledProcessError:
+        raise CatalogError('invalid_video', 'The video could not be decoded. Try exporting a fresh copy from Photos.') from None
 
 
 def validate(path: Path, kind, extension):
@@ -258,7 +268,8 @@ def validate(path: Path, kind, extension):
                     allowed_for_ext = ALLOWED_FORMATS_BY_EXT.get(extension, ALLOWED_IMAGE_FORMATS)
                     if detected_format not in allowed_for_ext or image.width * image.height > PIXEL_LIMIT:
                         raise CatalogError('invalid_image', f'Image content/type must match and stay under {PIXEL_LIMIT // 1_000_000} megapixels')
-                    if getattr(image, 'n_frames', 1) != 1:
+                    # Pillow opens the primary HEIF still, even when the container has alternate images.
+                    if detected_format != 'HEIF' and getattr(image, 'n_frames', 1) != 1:
                         raise CatalogError('invalid_image', 'Animated images are not supported')
                     image.verify()
                 with Image.open(path) as image:
@@ -306,7 +317,8 @@ def validate(path: Path, kind, extension):
                 '-format_whitelist', 'mov,mp4,matroska,webm', '-show_format', '-show_streams', '-of', 'json', str(path)], settings.media_probe_timeout)
             data = json.loads(output)
             streams = data.get('streams', [])
-            video_streams = [s for s in streams if s.get('codec_type') == 'video']
+            video_streams = [s for s in streams if s.get('codec_type') == 'video'
+                             and not s.get('disposition', {}).get('attached_pic')]
             if not video_streams:
                 raise CatalogError('invalid_video', 'Provide at least one valid video stream')
 
@@ -328,14 +340,15 @@ def validate(path: Path, kind, extension):
 
             width, height = int(stream.get('width', 0)), int(stream.get('height', 0))
             duration = float(data.get('format', {}).get('duration') or stream.get('duration') or 0)
-            if width <= 0 or height <= 0 or width * height > PIXEL_LIMIT or not math.isfinite(duration) or not 0 < duration <= 120:
-                raise CatalogError('invalid_video', f'Video must be at most 120 seconds and {PIXEL_LIMIT // 1_000_000} megapixels')
+            if not math.isfinite(duration) or duration <= 0:
+                raise CatalogError('invalid_video', 'The video has no readable duration. Try exporting it again from Photos.')
+            if duration > 120:
+                raise CatalogError('video_too_long', 'Catalog videos can be up to 2 minutes. Trim the video in Photos and upload it again.')
+            if width <= 0 or height <= 0 or width * height > PIXEL_LIMIT:
+                raise CatalogError('invalid_video', f'Video dimensions must be valid and under {PIXEL_LIMIT // 1_000_000} megapixels')
 
-            pix_fmt = stream.get('pix_fmt', '')
-            color_primaries = stream.get('color_primaries', '')
-            color_space = stream.get('color_space', '')
             color_trc = stream.get('color_trc', '')
-            is_hdr = '10' in pix_fmt or color_primaries in ('bt2020',) or color_space in ('bt2020nc', 'bt2020c') or 'arib' in color_trc or 'smpte2084' in color_trc
+            is_hdr = color_trc in ('arib-std-b67', 'smpte2084')
             is_oversized = (width > 1920 or height > 1920)
             needs_transcode = (extension == '.mov') or (codec in ('hevc', 'prores', 'dvhe', 'dvh1')) or is_hdr or is_oversized
 
@@ -343,7 +356,7 @@ def validate(path: Path, kind, extension):
                 normalized = path.with_suffix('.transcoded.mp4')
                 video_idx = stream.get('index', 0)
                 transcode_cmd = low_priority_cmd([
-                    'ffmpeg', '-y', '-v', 'error', '-nostdin', '-threads', '2',
+                    'ffmpeg', '-y', '-v', 'error', '-nostdin', '-threads', '2', '-filter_threads', '2',
                     '-protocol_whitelist', 'file,pipe',
                     '-i', str(path),
                     '-map', f'0:{video_idx}',
@@ -352,12 +365,19 @@ def validate(path: Path, kind, extension):
                     audio_idx = audio_streams[0].get('index', 1)
                     transcode_cmd.extend(['-map', f'0:{audio_idx}'])
                 transcode_cmd.extend(['-dn', '-sn'])
+                scale = "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+                if is_hdr:
+                    filters = [scale, 'zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709',
+                               'tonemap=tonemap=mobius', 'zscale=t=bt709:m=bt709:r=tv']
+                else:
+                    filters = [scale + ':out_color_matrix=bt709']
+                filters.append('format=yuv420p')
                 transcode_cmd.extend([
-                    '-vf', "scale='min(1920,iw)':-2:force_original_aspect_ratio=decrease,out_color_matrix=bt709,format=yuv420p",
-                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
+                    '-vf', ','.join(filters), '-fpsmax', '30',
+                    '-c:v', 'libx264', '-threads:v', '2', '-preset', 'veryfast', '-crf', '22',
                     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
                     '-c:a', 'aac', '-b:a', '128k',
-                    '-movflags', '+faststart',
+                    '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1',
                     str(normalized)
                 ])
                 try:
