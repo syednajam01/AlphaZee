@@ -54,7 +54,7 @@
     border-color: rgba(20, 92, 68, 0.35) !important;
   }
   .storefront .collection-card:hover .collection-img {
-    transform: scale(1.03) !important;
+    transform: scale(calc(var(--card-zoom, 1) * 1.03)) !important;
   }
   .storefront .collection-card:hover .collection-card-cta {
     color: var(--color-accent) !important;
@@ -162,7 +162,15 @@
     border-color: rgba(20, 92, 68, 0.3) !important;
   }
   .storefront .product-card:hover .product-card-img-primary:not(.has-secondary) {
-    transform: scale(1.03) !important;
+    transform: scale(calc(var(--card-zoom, 1) * 1.04)) !important;
+  }
+  .storefront .product-card:hover .product-card-img-primary.has-secondary {
+    opacity: 0 !important;
+    transform: scale(var(--card-zoom, 1)) !important;
+  }
+  .storefront .product-card:hover .product-card-img-secondary {
+    opacity: 1 !important;
+    transform: scale(var(--card-hover-zoom, 1)) !important;
   }
   .storefront .product-card:hover .product-card-btn {
     background: #14171D !important;
@@ -273,7 +281,9 @@
 .storefront .gallery-zoom-btn:hover { transform: none; box-shadow: none; }
 .storefront .product-gallery-thumbs { gap: 8px; }
 .storefront .product-gallery-thumb { border-radius: 2px; box-shadow: none; }
-.storefront .product-related-card:hover .product-related-img { transform: none; }
+.storefront .product-related-card:hover .product-related-img-primary:not(.has-hover) { transform: scale(1.04); }
+.storefront .product-related-card:hover .product-related-img-primary.has-hover { opacity: 0; transform: none; }
+.storefront .product-related-card:hover .product-related-img-hover { opacity: 1; transform: none; }
 .storefront .reassurance-strip { background: #efeee8; border-block: 1px solid #dedfd6; }
 .storefront .reassurance-icon { background: transparent; border: 0; box-shadow: none; color: #435342; }
 .storefront .reassurance-item:hover .reassurance-icon { transform: none; box-shadow: none; }

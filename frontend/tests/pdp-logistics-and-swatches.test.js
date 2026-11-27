@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { resolveColorSwatch, buildLiveLogistics } from '../src/utils/storeLogistics.js';
 import { storeConfig } from '../src/data/store-config.js';
 
@@ -42,6 +44,23 @@ describe('PDP Logistics & Swatch Helpers', () => {
     assert.match(logistics.paymentHeadline, /Cash on Delivery \(COD\) & Bank Transfer available/);
     assert.equal(logistics.deliveryDetail, '2 to 4 working days nationwide.');
     assert.equal(logistics.returnDetail, '7-day return & exchange window.');
+  });
+
+  it('zooms single-image cards on hover while crossfading two-image cards without hover zoom', () => {
+    const stylesDir = path.resolve(import.meta.dirname, '../src/styles');
+    const gridCss = fs.readFileSync(path.join(stylesDir, 'grid.css'), 'utf8');
+    const storefrontCss = fs.readFileSync(path.join(stylesDir, 'storefront.css'), 'utf8');
+    const pdpCss = fs.readFileSync(path.join(stylesDir, 'product-page.css'), 'utf8');
+
+    assert.match(gridCss, /\.product-card:hover \.product-card-img-secondary\s*\{[^}]*opacity:\s*1;\s*transform:\s*scale\(var\(--card-hover-zoom,\s*1\)\);/s);
+    assert.doesNotMatch(gridCss, /\.product-card:hover \.product-card-img-secondary\s*\{[^}]*scale\(1\.03\)/s);
+    assert.match(gridCss, /\.product-card:hover \.product-card-img-primary:not\(\.has-secondary\)\s*\{[^}]*scale\(calc\(var\(--card-zoom,\s*1\)\s*\*\s*1\.05\)\)/s);
+
+    assert.match(storefrontCss, /\.storefront \.product-card:hover \.product-card-img-secondary\s*\{[^}]*opacity:\s*1\s*!important;\s*transform:\s*scale\(var\(--card-hover-zoom,\s*1\)\)\s*!important;/s);
+    assert.match(storefrontCss, /\.storefront \.product-card:hover \.product-card-img-primary:not\(\.has-secondary\)\s*\{[^}]*scale\(calc\(var\(--card-zoom,\s*1\)\s*\*\s*1\.04\)\)/s);
+
+    assert.match(pdpCss, /\.product-related-card:hover \.product-related-img-hover\s*\{[^}]*opacity:\s*1;\s*transform:\s*none;/s);
+    assert.match(pdpCss, /\.product-related-card:hover \.product-related-img-primary:not\(\.has-hover\)\s*\{[^}]*scale\(1\.04\)/s);
   });
 });
 

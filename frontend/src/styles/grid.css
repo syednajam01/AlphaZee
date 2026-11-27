@@ -54,7 +54,7 @@
 }
 
 .collection-card:hover .collection-img {
-  transform: scale(1.05);
+  transform: scale(calc(var(--card-zoom, 1) * 1.05));
 }
 
 .collection-card-overlay {
@@ -153,8 +153,8 @@
   object-fit: cover;
   object-position: var(--card-focal, center center);
   transform: scale(var(--card-zoom, 1));
-  transition: opacity 200ms ease, transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
+  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
 }
 
 .product-card-img-secondary {
@@ -179,17 +179,20 @@
     box-shadow: 0 4px 12px rgba(20, 92, 68, 0.22);
   }
 
+  /* Two card images: smooth crossfade to second image without hover zoom */
   .product-card:hover .product-card-img-primary.has-secondary {
     opacity: 0;
+    transform: scale(var(--card-zoom, 1));
   }
 
   .product-card:hover .product-card-img-secondary {
     opacity: 1;
-    transform: scale(1.03);
+    transform: scale(var(--card-hover-zoom, 1));
   }
 
+  /* Single card image: subtle hover zoom on primary image */
   .product-card:hover .product-card-img-primary:not(.has-secondary) {
-    transform: scale(1.04);
+    transform: scale(calc(var(--card-zoom, 1) * 1.05));
   }
 }
 
