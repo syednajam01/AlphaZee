@@ -77,6 +77,28 @@ def test_heif_container_with_alternate_still_and_phone_mime(admin_client):
     assert (response.json()['width'], response.json()['height']) == (64, 96)
 
 
+@pytest.mark.parametrize(('format_name', 'extension', 'mime'), [
+    ('MPO', 'JPG', 'image/jpeg'), ('PNG', 'PNG', 'image/png'), ('WEBP', 'WEBP', 'image/webp'),
+])
+def test_multiframe_phone_image_is_saved_as_a_single_still(admin_client, client, format_name, extension, mime):
+    payload = io.BytesIO()
+    first = Image.new('RGB', (64, 96), 'blue')
+    second = Image.new('RGB', (64, 96), 'red')
+    first.save(payload, format=format_name, save_all=True, append_images=[second], duration=100)
+    with Image.open(payload) as original:
+        assert original.n_frames == 2
+    response = admin_client.post('/api/v1/admin/media', files={
+        'file': (f'IMG_0126.{extension}', payload.getvalue(), mime),
+    })
+    assert response.status_code == 201, response.text
+    published = client.get(response.json()['url'])
+    assert published.status_code == 200
+    with Image.open(io.BytesIO(published.content)) as still:
+        assert getattr(still, 'n_frames', 1) == 1
+        red, _, blue = still.convert('RGB').getpixel((32, 48))
+        assert blue > 200 and red < 30
+
+
 def test_pixel_limit_allows_48mp_and_rejects_over_65mp(admin_client, monkeypatch):
     """Verify 48MP images (6048x8064) pass under 65MP, but >65MP images are rejected."""
     # Temporarily set limit to 2000 pixels to test boundary logic quickly

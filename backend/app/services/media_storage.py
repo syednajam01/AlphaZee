@@ -268,11 +268,10 @@ def validate(path: Path, kind, extension):
                     allowed_for_ext = ALLOWED_FORMATS_BY_EXT.get(extension, ALLOWED_IMAGE_FORMATS)
                     if detected_format not in allowed_for_ext or image.width * image.height > PIXEL_LIMIT:
                         raise CatalogError('invalid_image', f'Image content/type must match and stay under {PIXEL_LIMIT // 1_000_000} megapixels')
-                    # Pillow opens the primary HEIF still, even when the container has alternate images.
-                    if detected_format != 'HEIF' and getattr(image, 'n_frames', 1) != 1:
-                        raise CatalogError('invalid_image', 'Animated images are not supported')
                     image.verify()
                 with Image.open(path) as image:
+                    # Decode the primary HEIF still or the first frame of other formats.
+                    # Saving a single frame below discards alternate frames and animation.
                     image.load()
                     clean = ImageOps.exif_transpose(image)
                     if max(clean.width, clean.height) > MAX_WEB_DIM:
@@ -306,6 +305,8 @@ def validate(path: Path, kind, extension):
                         clean.save(normalized, format=save_format, **save_kwargs)
                         if normalized.stat().st_size > IMAGE_LIMIT:
                             raise CatalogError('media_too_large', f'Validated image exceeds {IMAGE_LIMIT // (1024 * 1024)} MiB', 413)
+                        # Multi-frame decoders can retain the source handle after load().
+                        image.close()
                         os.replace(normalized, path)
                     finally:
                         normalized.unlink(missing_ok=True)
