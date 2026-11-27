@@ -1,11 +1,11 @@
-import { fetchProductBySlug, fetchProducts, fetchPublicStoreSettings } from '../utils/api.js';
+import { fetchProductBySlug, fetchProducts } from '../utils/api.js';
 import { cart } from '../utils/cart.js';
 import { capabilities } from '../utils/capabilities.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage } from '../utils/productMedia.js';
-import { resolveColorSwatch, buildLiveLogistics } from '../utils/storeLogistics.js';
+import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
   const container = document.createElement('div');
@@ -13,7 +13,7 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
 
   let currentProduct = null;
   let relatedProducts = [];
-  let storeSettings = null;
+  let storeSettings = getCachedStoreSettings();
   let capsState = capabilities.getState();
   let selectedSize = null;
   let selectedColor = null;
@@ -706,10 +706,10 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
       // Fetch live store settings and storefront capabilities in background so shipping/COD copy stays accurate
       capabilities.ensureLoaded?.()?.catch?.(() => {});
       if (!storeSettings) {
-        fetchPublicStoreSettings()
+        loadPublicStoreSettings()
           .then(settings => {
             if (currentGen !== loadGeneration) return;
-            if (settings && ('brand_name' in settings || 'shipping_rules_configured' in settings || 'standard_shipping_fee_minor' in settings)) {
+            if (settings) {
               storeSettings = settings;
               updateLogisticsBlocks();
             }

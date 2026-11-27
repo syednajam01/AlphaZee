@@ -1,12 +1,12 @@
 import { createOverlay } from '../utils/overlay.js';
 import { cart } from '../utils/cart.js';
 import { capabilities } from '../utils/capabilities.js';
-import { fetchProductBySlug, fetchProductById, fetchPublicStoreSettings } from '../utils/api.js';
+import { fetchProductBySlug, fetchProductById } from '../utils/api.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage } from '../utils/productMedia.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
-import { resolveColorSwatch, buildLiveLogistics } from '../utils/storeLogistics.js';
+import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 
 export function createProductModal(onAddedToCart) {
   const modalContainer = document.createElement('div');
@@ -17,7 +17,7 @@ export function createProductModal(onAddedToCart) {
   modalContainer.setAttribute('aria-label', 'Product details');
 
   let currentProduct = null;
-  let storeSettings = null;
+  let storeSettings = getCachedStoreSettings();
   let selectedSize = null;
   let selectedColor = null;
   let isLoading = false;
@@ -243,14 +243,15 @@ export function createProductModal(onAddedToCart) {
 
     overlay.open();
 
+    storeSettings = storeSettings || getCachedStoreSettings();
     capabilities.ensureLoaded?.()?.then?.(() => {
       const line = modalContainer.querySelector('#modal-logistics-line');
       if (line) line.textContent = buildLiveLogistics(storeSettings, capabilities.getState()).shippingHeadline;
     })?.catch?.(() => {});
     if (!storeSettings) {
-      fetchPublicStoreSettings()
+      loadPublicStoreSettings()
         .then(s => {
-          if (s && ('brand_name' in s || 'shipping_rules_configured' in s || 'standard_shipping_fee_minor' in s)) {
+          if (s) {
             storeSettings = s;
             const line = modalContainer.querySelector('#modal-logistics-line');
             if (line) line.textContent = buildLiveLogistics(storeSettings, capabilities.getState()).shippingHeadline;

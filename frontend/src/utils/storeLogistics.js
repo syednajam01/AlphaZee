@@ -1,5 +1,41 @@
 import { storeConfig } from '../data/store-config.js';
 import { formatPkr } from './money.js';
+import { fetchPublicStoreSettings } from './api.js';
+
+let cachedSettings = null;
+let pendingSettings = null;
+
+function isValidStoreSettings(s) {
+  return Boolean(
+    s && typeof s === 'object'
+    && ('brand_name' in s || 'shipping_rules_configured' in s || 'standard_shipping_fee_minor' in s)
+  );
+}
+
+/**
+ * Return the most recently fetched valid public store settings synchronously, if available.
+ */
+export function getCachedStoreSettings() {
+  return cachedSettings;
+}
+
+/**
+ * Coalesce public store-settings fetches across components without re-requesting on every drawer/modal open.
+ */
+export function loadPublicStoreSettings() {
+  if (cachedSettings) return Promise.resolve(cachedSettings);
+  if (!pendingSettings) {
+    pendingSettings = Promise.resolve()
+      .then(() => fetchPublicStoreSettings())
+      .then(s => {
+        if (isValidStoreSettings(s)) cachedSettings = s;
+        return cachedSettings;
+      })
+      .catch(() => cachedSettings)
+      .finally(() => { pendingSettings = null; });
+  }
+  return pendingSettings;
+}
 
 const APPAREL_SWATCHES = [
   ['black', '#1A1C19'],

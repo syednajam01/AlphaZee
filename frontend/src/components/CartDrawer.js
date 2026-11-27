@@ -1,14 +1,13 @@
 import { createOverlay } from '../utils/overlay.js';
 import { cart } from '../utils/cart.js';
 import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
-import { fetchPublicStoreSettings } from '../utils/api.js';
 import { storeConfig } from '../data/store-config.js';
-import { buildLiveLogistics } from '../utils/storeLogistics.js';
+import { buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 import { formatPkr } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl, createSafeImageElement, toVariantUrl } from '../utils/dom.js';
 
 export function createCartDrawer(onCheckout, onExplore) {
-  let cachedSettings = null;
+  let cachedSettings = getCachedStoreSettings();
   const backdrop = document.createElement('div');
   backdrop.className = 'drawer-backdrop';
   backdrop.id = 'cart-drawer-backdrop';
@@ -202,11 +201,13 @@ export function createCartDrawer(onCheckout, onExplore) {
   capabilities.subscribe(() => renderWithCapabilities(cart.getState()));
 
   function open() {
-    capabilities.refresh();
+    cachedSettings = cachedSettings || getCachedStoreSettings();
+    renderWithCapabilities(cart.getState());
+    (capabilities.ensureLoaded || capabilities.refresh)();
     if (!cachedSettings) {
-      fetchPublicStoreSettings()
+      loadPublicStoreSettings()
         .then(s => {
-          if (s && ('brand_name' in s || 'shipping_rules_configured' in s || 'standard_shipping_fee_minor' in s)) {
+          if (s) {
             cachedSettings = s;
             renderWithCapabilities(cart.getState());
           }
