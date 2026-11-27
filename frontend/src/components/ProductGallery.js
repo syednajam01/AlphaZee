@@ -25,48 +25,50 @@ export function mountProductGallery(host, product, variantId) {
   }
 
   host.innerHTML = `
-    <div class="product-gallery-stage" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Product media gallery">
-      <div class="product-gallery-media-wrapper"></div>
-      
-      <button type="button" class="gallery-nav-btn gallery-prev-btn" id="gallery-prev-btn" aria-label="Previous slide" ${media.length <= 1 ? 'style="display: none;" disabled' : ''}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="15 18 9 12 15 6"></polyline>
-        </svg>
-      </button>
-      
-      <button type="button" class="gallery-nav-btn gallery-next-btn" id="gallery-next-btn" aria-label="Next slide" ${media.length <= 1 ? 'style="display: none;" disabled' : ''}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="9 18 15 12 9 6"></polyline>
-        </svg>
-      </button>
-
-      <button type="button" class="gallery-zoom-btn" id="gallery-zoom-btn" aria-label="Enlarge image" title="Enlarge image">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          <line x1="11" y1="8" x2="11" y2="14"></line>
-          <line x1="8" y1="11" x2="14" y2="11"></line>
-        </svg>
-      </button>
-
-      <div class="gallery-counter" id="gallery-counter" aria-live="polite" ${media.length <= 1 ? 'style="display: none;"' : ''}>
-        <span class="gallery-current-num">${media.length > 0 ? index + 1 : 0}</span> / <span class="gallery-total-num">${media.length}</span>
-      </div>
-    </div>
-
-    <div class="product-gallery-thumbs" role="group" aria-label="Product media gallery thumbnails">
-      ${media.map((m, i) => {
-        const isVideo = m.kind === 'video';
-        const rawThumb = isVideo ? (m.poster_url || m.url) : m.url;
-        const thumbSrc = rawThumb ? sanitizeMediaUrl(toVariantUrl(rawThumb, 'thumb'), '') : '';
-        const label = esc((isVideo ? 'Play video: ' : 'View image: ') + (m.alt_text || product.title));
-        return `
-        <button type="button" class="option-pill product-gallery-thumb ${i === index ? 'is-active' : ''}" data-gallery-index="${i}" aria-label="${label}" aria-pressed="${i === index}">
-          ${thumbSrc ? `<img class="thumb-media-img" src="${thumbSrc}" alt="" loading="lazy" decoding="async" />` : ''}
-          ${isVideo ? `<span class="thumb-video-badge" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></span>` : ''}
-          <span class="visually-hidden">${isVideo ? 'Video' : 'Image'} ${i + 1}</span>
+    <div class="product-gallery-shell ${media.length <= 1 ? 'is-single-media' : ''}">
+      <div class="product-gallery-stage" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Product media gallery">
+        <div class="product-gallery-media-wrapper"></div>
+        
+        <button type="button" class="gallery-nav-btn gallery-prev-btn" id="gallery-prev-btn" aria-label="Previous slide" ${media.length <= 1 ? 'style="display: none;" disabled' : ''}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
         </button>
-      `;}).join('')}
+        
+        <button type="button" class="gallery-nav-btn gallery-next-btn" id="gallery-next-btn" aria-label="Next slide" ${media.length <= 1 ? 'style="display: none;" disabled' : ''}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+        </button>
+
+        <button type="button" class="gallery-zoom-btn" id="gallery-zoom-btn" aria-label="Enlarge image" title="Enlarge image">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            <line x1="11" y1="8" x2="11" y2="14"></line>
+            <line x1="8" y1="11" x2="14" y2="11"></line>
+          </svg>
+        </button>
+
+        <div class="gallery-counter" id="gallery-counter" aria-live="polite" ${media.length <= 1 ? 'style="display: none;"' : ''}>
+          <span class="gallery-current-num">${media.length > 0 ? index + 1 : 0}</span> / <span class="gallery-total-num">${media.length}</span>
+        </div>
+      </div>
+
+      <div class="product-gallery-thumbs" role="group" aria-label="Product media gallery thumbnails">
+        ${media.map((m, i) => {
+          const isVideo = m.kind === 'video';
+          const rawThumb = isVideo ? (m.poster_url || m.url) : m.url;
+          const thumbSrc = rawThumb ? sanitizeMediaUrl(toVariantUrl(rawThumb, 'thumb'), '') : '';
+          const label = esc((isVideo ? 'Play video: ' : 'View image: ') + (m.alt_text || product.title));
+          return `
+          <button type="button" class="option-pill product-gallery-thumb ${i === index ? 'is-active' : ''}" data-gallery-index="${i}" aria-label="${label}" aria-pressed="${i === index}">
+            ${thumbSrc ? `<img class="thumb-media-img" src="${thumbSrc}" alt="" loading="lazy" decoding="async" />` : ''}
+            ${isVideo ? `<span class="thumb-video-badge" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></span>` : ''}
+            <span class="visually-hidden">${isVideo ? 'Video' : 'Image'} ${i + 1}</span>
+          </button>
+        `;}).join('')}
+      </div>
     </div>
 
     <p class="product-media-feedback" role="status" aria-live="polite"></p>

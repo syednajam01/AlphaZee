@@ -268,7 +268,7 @@
 .storefront :is(.product-page-price,.product-card-price,.cart-item-price,.checkout-total) { font-variant-numeric: tabular-nums; }
 .storefront :is(.product-option-label,.form-label,.footer-heading,.product-details-heading,.cart-drawer-title) { text-transform: none; letter-spacing: 0; font-weight: 500; }
 .storefront .product-page-grid { gap: 40px; }
-.storefront .product-page-gallery .product-gallery-stage { border-color: #e0e1d9; background: #eeece6; }
+.storefront .product-page-gallery .product-gallery-stage { border-color: rgba(23, 23, 23, 0.07); background: #F4F3EE; }
 .storefront .gallery-nav-btn:hover { transform: translateY(-50%); box-shadow: none; }
 .storefront .gallery-zoom-btn:hover { transform: none; box-shadow: none; }
 .storefront .product-gallery-thumbs { gap: 8px; }

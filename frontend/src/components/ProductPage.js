@@ -1,10 +1,11 @@
-import { fetchProductBySlug, fetchProducts } from '../utils/api.js';
+import { fetchProductBySlug, fetchProducts, fetchPublicStoreSettings } from '../utils/api.js';
 import { cart } from '../utils/cart.js';
+import { capabilities } from '../utils/capabilities.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage } from '../utils/productMedia.js';
-import { storeConfig } from '../data/store-config.js';
+import { resolveColorSwatch, buildLiveLogistics } from '../utils/storeLogistics.js';
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
   const container = document.createElement('div');
@@ -12,6 +13,8 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
 
   let currentProduct = null;
   let relatedProducts = [];
+  let storeSettings = null;
+  let capsState = capabilities.getState();
   let selectedSize = null;
   let selectedColor = null;
   let quantity = 1;
@@ -21,7 +24,33 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
   let ctaObserver = null;
   let mobileBar = null;
   let mobileScrollListener = null;
+  let addedTimer = null;
   let loadGeneration = 0;
+  let openAccordions = new Set(['description']);
+
+  let unsubscribeCaps = null;
+
+  function ensureCapsSubscribed() {
+    if (unsubscribeCaps) return;
+    unsubscribeCaps = capabilities.subscribe((next) => {
+      capsState = next;
+      updateLogisticsBlocks();
+    });
+  }
+  ensureCapsSubscribed();
+
+  function updateLogisticsBlocks() {
+    if (!currentProduct) return;
+    const logistics = buildLiveLogistics(storeSettings, capsState);
+    const shipLine = container.querySelector('#pdp-logistics-shipping');
+    const payLine = container.querySelector('#pdp-logistics-payment');
+    const delBlock = container.querySelector('#pdp-accordion-delivery-body');
+    if (shipLine) shipLine.textContent = logistics.shippingHeadline;
+    if (payLine) payLine.textContent = logistics.paymentHeadline;
+    if (delBlock) {
+      delBlock.innerHTML = `<p class="product-spec-line"><strong>Dispatch:</strong> <span>${escapeHtml(logistics.dispatchDetail)}</span></p><p class="product-spec-line"><strong>Delivery:</strong> <span>${escapeHtml(logistics.deliveryDetail)}</span></p><p class="product-spec-line"><strong>Returns:</strong> <span>${escapeHtml(logistics.returnDetail)}</span></p>`;
+    }
+  }
 
   function updateMetadata(product) {
     if (typeof document === 'undefined') return;
@@ -136,6 +165,38 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
 
     const safeTitle = escapeHtml(product.title);
     const safeCollection = product.collection_name ? escapeHtml(product.collection_name) : null;
+    const shortDesc = typeof product.short_description === 'string' ? product.short_description.trim() : '';
+    const fullDesc = typeof product.description === 'string' ? product.description.trim() : '';
+    const showShortDesc = Boolean(shortDesc && shortDesc.toLowerCase() !== fullDesc.toLowerCase());
+    const logistics = buildLiveLogistics(storeSettings, capsState);
+    const hasSizeInfo = Boolean(product.sizing || (Array.isArray(product.measurements) && product.measurements.length > 0));
+
+    const accordionPanel = (key, title, bodyHtml) => {
+      const isOpen = openAccordions.has(key);
+      return `<div class="product-accordion-item ${isOpen ? 'is-open' : ''}" data-accordion-key="${key}">` +
+        `<button type="button" class="product-accordion-trigger" id="pdp-accordion-trigger-${key}" aria-expanded="${isOpen}" aria-controls="pdp-accordion-panel-${key}">` +
+          `<span class="product-accordion-title">${title}</span>` +
+          `<span class="product-accordion-icon" aria-hidden="true">` +
+            `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">` +
+              `<line x1="5" y1="12" x2="19" y2="12"></line>` +
+              `<line class="accordion-plus-vertical" x1="12" y1="5" x2="12" y2="19"></line>` +
+            `</svg>` +
+          `</span>` +
+        `</button>` +
+        `<div class="product-accordion-panel" id="pdp-accordion-panel-${key}" ${isOpen ? '' : 'hidden'}>` +
+          `<div class="product-info-content" id="pdp-accordion-${key}-body">${bodyHtml}</div>` +
+        `</div>` +
+      `</div>`;
+    };
+
+    const descBody = `<div class="product-spec-prose">${escapeHtml(fullDesc)}</div>`;
+    const materialBody = `<p class="product-spec-line"><strong>Material:</strong> ${product.material ? `<span class="product-spec-prose">${escapeHtml(product.material)}</span>` : '<span class="product-spec-muted">Material composition not verified yet.</span>'}</p>` +
+      `<p class="product-spec-line"><strong>Care:</strong> ${product.care ? `<span class="product-spec-prose">${escapeHtml(product.care)}</span>` : '<span class="product-spec-muted">Care instructions not verified yet.</span>'}</p>`;
+    const sizingBody = `<p class="product-spec-line">${product.sizing ? `<span class="product-spec-prose">${escapeHtml(product.sizing)}</span>` : '<span class="product-spec-muted">Garment measurements not verified yet. Product-specific sizing table will be published once verified.</span>'}</p>` +
+      (Array.isArray(product.measurements) && product.measurements.length > 0 ? `<div class="size-guide-scroll"><table class="size-guide-table"><thead><tr><th>Size</th><th>Chest (in)</th><th>Length (in)</th><th>Shoulder (in)</th></tr></thead><tbody>${product.measurements.map(m => `<tr><td>${escapeHtml(m.size || '')}</td><td>${escapeHtml(m.chest || '—')}</td><td>${escapeHtml(m.length || '—')}</td><td>${escapeHtml(m.shoulder || '—')}</td></tr>`).join('')}</tbody></table></div>` : '');
+    const deliveryBody = `<p class="product-spec-line"><strong>Dispatch:</strong> <span>${escapeHtml(logistics.dispatchDetail)}</span></p>` +
+      `<p class="product-spec-line"><strong>Delivery:</strong> <span>${escapeHtml(logistics.deliveryDetail)}</span></p>` +
+      `<p class="product-spec-line"><strong>Returns:</strong> <span>${escapeHtml(logistics.returnDetail)}</span></p>`;
 
     container.innerHTML = `
       <nav class="product-breadcrumb" aria-label="Breadcrumb">
@@ -158,12 +219,14 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
         <div class="product-page-details is-sticky">
           ${safeCollection ? `<div class="product-collection-eyebrow">${safeCollection}</div>` : ''}
           <h1 class="product-page-title">${safeTitle}</h1>
+          ${showShortDesc ? `<p class="product-short-desc">${escapeHtml(shortDesc)}</p>` : ''}
 
           <div class="product-price-row">
             <span class="product-page-price price-tabular" id="product-detail-price">${displayPrice}</span>
             <span class="badge ${isAvailable ? 'badge-stock' : 'badge-out-of-stock'}" id="product-detail-stock">
               ${isAvailable ? 'In Stock' : 'Currently Unavailable'}
             </span>
+            ${activeVariant?.sku ? `<span class="product-variant-sku" id="product-detail-sku">SKU: ${escapeHtml(activeVariant.sku)}</span>` : ''}
           </div>
 
           <!-- Options -->
@@ -175,16 +238,19 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
                   <span class="option-group-value" id="selected-color-name">${escapeHtml(selectedColor || '')}</span>
                 </div>
                 <div class="option-chips" role="radiogroup" aria-label="Select color">
-                  ${colors.map(col => `
+                  ${colors.map(col => {
+                    const swatchHex = resolveColorSwatch(col);
+                    return `
                     <button type="button" 
-                      class="option-chip ${selectedColor === col ? 'is-selected' : ''}" 
+                      class="option-chip ${swatchHex ? 'has-swatch' : ''} ${selectedColor === col ? 'is-selected' : ''}" 
                       data-option-color="${escapeHtml(col)}"
                       role="radio"
                       aria-checked="${selectedColor === col}"
                       aria-label="Color ${escapeHtml(col)}">
-                      ${escapeHtml(col)}
+                      ${swatchHex ? `<span class="color-swatch-dot" aria-hidden="true" style="background-color: ${swatchHex};"></span>` : ''}
+                      <span>${escapeHtml(col)}</span>
                     </button>
-                  `).join('')}
+                  `;}).join('')}
                 </div>
               </div>
             ` : ''}
@@ -193,7 +259,10 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
               <div class="option-group" data-option="size">
                 <div class="option-group-header">
                   <span class="option-group-title">Size</span>
-                  <span class="option-group-value" id="selected-size-name">${escapeHtml(selectedSize || (sizes.length > 1 ? 'Select a size' : (sizes[0] || '')))}</span>
+                  <div class="option-group-meta-right">
+                    <span class="option-group-value" id="selected-size-name">${escapeHtml(selectedSize || (sizes.length > 1 ? 'Select a size' : (sizes[0] || '')))}</span>
+                    ${hasSizeInfo ? `<button type="button" class="btn-inline-link" id="btn-jump-size-guide">Size guide</button>` : ''}
+                  </div>
                 </div>
                 <div class="option-chips" role="radiogroup" aria-label="Select size">
                   ${sizes.map(sz => {
@@ -218,18 +287,13 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
             ` : ''}
           </div>
 
-          <!-- Quantity Stepper -->
-          <div class="product-qty-row">
-            <span class="form-label" style="margin: 0;">Quantity</span>
-            <div class="qty-stepper">
-              <button type="button" class="qty-btn" id="btn-qty-minus" aria-label="Decrease quantity" ${quantity <= 1 ? 'disabled' : ''}>-</button>
+          <!-- Unified Quantity + Primary CTA Row -->
+          <div class="product-buy-row">
+            <div class="qty-stepper" aria-label="Quantity selector">
+              <button type="button" class="qty-btn" id="btn-qty-minus" aria-label="Decrease quantity" ${quantity <= 1 ? 'disabled' : ''}>−</button>
               <input type="text" class="qty-value" id="qty-input" value="${quantity}" readonly aria-label="Quantity" />
               <button type="button" class="qty-btn" id="btn-qty-plus" aria-label="Increase quantity" ${quantity >= 99 ? 'disabled' : ''}>+</button>
             </div>
-          </div>
-
-          <!-- Action Buttons -->
-          <div class="product-actions">
             <button 
               type="button" 
               class="btn btn-primary btn-add-to-cart" 
@@ -239,67 +303,32 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
             </button>
           </div>
 
-          <!-- Editorial Accordions: Description, Material & Care, Sizing, Delivery -->
-          <div class="product-info-sections">
-            ${product.description ? `
-              <div class="product-info-block">
-                <h3 class="product-info-title">Description & Details</h3>
-                <div class="product-info-content">${escapeHtml(product.description)}</div>
-              </div>
-            ` : ''}
-
-            <div class="product-info-block">
-              <h3 class="product-info-title">Material & Garment Care</h3>
-              <div class="product-info-content">
-                <p style="margin: 0 0 6px 0;">
-                  <strong>Material:</strong> ${product.material ? escapeHtml(product.material) : '<span style="color: var(--color-text-muted);">Material composition not verified yet.</span>'}
-                </p>
-                <p style="margin: 0;">
-                  <strong>Care:</strong> ${product.care ? escapeHtml(product.care) : '<span style="color: var(--color-text-muted);">Care instructions not verified yet.</span>'}
-                </p>
-              </div>
+          <!-- Verified Store Logistics Card -->
+          <div class="product-logistics-card" id="product-logistics-summary">
+            <div class="product-logistics-row">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="1" y="3" width="15" height="13"></rect>
+                <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
+                <circle cx="5.5" cy="18.5" r="2.5"></circle>
+                <circle cx="18.5" cy="18.5" r="2.5"></circle>
+              </svg>
+              <span id="pdp-logistics-shipping">${escapeHtml(logistics.shippingHeadline)}</span>
             </div>
-
-            <div class="product-info-block">
-              <h3 class="product-info-title">Sizing & Fit</h3>
-              <div class="product-info-content">
-                <p style="margin: 0 0 8px 0;">
-                  ${product.sizing ? escapeHtml(product.sizing) : '<span style="color: var(--color-text-muted);">Garment measurements not verified yet. Product-specific sizing table will be published once verified.</span>'}
-                </p>
-                ${Array.isArray(product.measurements) && product.measurements.length > 0 ? `
-                  <table class="size-guide-table">
-                    <thead>
-                      <tr><th>Size</th><th>Chest (in)</th><th>Length (in)</th><th>Shoulder (in)</th></tr>
-                    </thead>
-                    <tbody>
-                      ${product.measurements.map(m => `
-                        <tr>
-                          <td>${escapeHtml(m.size || '')}</td>
-                          <td>${escapeHtml(m.chest || '—')}</td>
-                          <td>${escapeHtml(m.length || '—')}</td>
-                          <td>${escapeHtml(m.shoulder || '—')}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                ` : ''}
-              </div>
+            <div class="product-logistics-row">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <polyline points="9 12 11 14 15 10"></polyline>
+              </svg>
+              <span id="pdp-logistics-payment">${escapeHtml(logistics.paymentHeadline)}</span>
             </div>
+          </div>
 
-            <div class="product-info-block">
-              <h3 class="product-info-title">Delivery & Returns</h3>
-              <div class="product-info-content">
-                <p style="margin: 0 0 6px 0;">
-                  <strong>Dispatch:</strong> ${escapeHtml(storeConfig.shippingInfo.dispatchTime)}.
-                </p>
-                <p style="margin: 0 0 6px 0;">
-                  <strong>Transit:</strong> ${escapeHtml(storeConfig.shippingInfo.standardTime)} (${escapeHtml(storeConfig.shippingInfo.standardRate)}).
-                </p>
-                <p style="margin: 0;">
-                  <strong>Policy:</strong> ${escapeHtml(storeConfig.shippingInfo.returnPolicy)}.
-                </p>
-              </div>
-            </div>
+          <!-- Editorial Hairline Accordions: Description, Material & Care, Sizing, Delivery -->
+          <div class="product-info-sections" id="product-accordions">
+            ${fullDesc ? accordionPanel('description', 'Description &amp; Details', descBody) : ''}
+            ${accordionPanel('material', 'Material &amp; Garment Care', materialBody)}
+            ${accordionPanel('sizing', 'Sizing &amp; Fit', sizingBody)}
+            ${accordionPanel('delivery', 'Delivery &amp; Returns', deliveryBody)}
           </div>
         </div>
       </div>
@@ -312,7 +341,7 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
       <!-- Mobile Sticky Purchase Bar -->
       <div class="mobile-purchase-bar" id="mobile-purchase-bar" aria-hidden="true">
         <div class="mobile-bar-info">
-          <span class="mobile-bar-title">${safeTitle} (${escapeHtml(selectedSize || 'Standard')})</span>
+          <span class="mobile-bar-title">${safeTitle}${selectedSize ? ` (${escapeHtml(selectedSize)})` : ''}</span>
           <span class="mobile-bar-price price-tabular">${displayPrice}</span>
         </div>
         <button type="button" class="btn btn-primary mobile-bar-btn" id="btn-mobile-add-to-cart" ${!isAvailable || priceMinor === null ? 'disabled' : ''}>
@@ -335,6 +364,9 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
 
     // Attach Add to Cart
     attachAddToCartHandlers();
+
+    // Attach editorial accordions & size guide link
+    attachAccordionHandlers();
 
     // Attach breadcrumb and related links
     attachNavLinks();
@@ -497,6 +529,29 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
       image_url: resolvedImageUrl,
     }, {}, quantity);
 
+    const desktopBtn = container.querySelector('#btn-add-to-cart');
+    const mobileBtn = container.querySelector('#btn-mobile-add-to-cart');
+    if (desktopBtn) {
+      desktopBtn.classList.add('is-added');
+      desktopBtn.textContent = 'Added to Bag ✓';
+    }
+    if (mobileBtn) {
+      mobileBtn.classList.add('is-added');
+      mobileBtn.textContent = 'Added ✓';
+    }
+    if (addedTimer) clearTimeout(addedTimer);
+    addedTimer = setTimeout(() => {
+      addedTimer = null;
+      if (desktopBtn) {
+        desktopBtn.classList.remove('is-added');
+        desktopBtn.textContent = 'Add to Shopping Bag';
+      }
+      if (mobileBtn) {
+        mobileBtn.classList.remove('is-added');
+        mobileBtn.textContent = 'Add to Bag';
+      }
+    }, 1500);
+
     if (onAddedToCart) {
       onAddedToCart();
     }
@@ -505,6 +560,42 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
   function attachAddToCartHandlers() {
     container.querySelector('#btn-add-to-cart')?.addEventListener('click', handleAddToCart);
     container.querySelector('#btn-mobile-add-to-cart')?.addEventListener('click', handleAddToCart);
+  }
+
+  function toggleAccordion(key, forceOpen = null) {
+    const item = container.querySelector(`.product-accordion-item[data-accordion-key="${key}"]`);
+    if (!item) return;
+    const trigger = item.querySelector('.product-accordion-trigger');
+    const panel = item.querySelector('.product-accordion-panel');
+    const nextOpen = forceOpen !== null ? forceOpen : !item.classList.contains('is-open');
+    if (nextOpen) {
+      openAccordions.add(key);
+      item.classList.add('is-open');
+    } else {
+      openAccordions.delete(key);
+      item.classList.remove('is-open');
+    }
+    trigger?.setAttribute('aria-expanded', String(nextOpen));
+    if (panel) {
+      panel.hidden = !nextOpen;
+      if (panel.style && typeof panel.style === 'object') {
+        panel.style.display = nextOpen ? 'block' : 'none';
+      }
+    }
+  }
+
+  function attachAccordionHandlers() {
+    container.querySelectorAll('.product-accordion-trigger').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.closest('.product-accordion-item')?.dataset?.accordionKey;
+        if (key) toggleAccordion(key);
+      });
+    });
+    container.querySelector('#btn-jump-size-guide')?.addEventListener('click', () => {
+      toggleAccordion('sizing', true);
+      const sizingEl = container.querySelector('.product-accordion-item[data-accordion-key="sizing"]');
+      sizingEl?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
   }
 
   function setupMobileBarObserver() {
@@ -563,6 +654,8 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
   });
 
   async function load(slug, variantIdQuery = null) {
+    ensureCapsSubscribed();
+    capsState = capabilities.getState();
     const currentGen = ++loadGeneration;
     const isSameProduct = Boolean(currentProduct && currentProduct.slug === slug);
     if (!isSameProduct) {
@@ -610,6 +703,20 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
           // Non-blocking: related products failure does not block primary product view
         });
 
+      // Fetch live store settings and storefront capabilities in background so shipping/COD copy stays accurate
+      capabilities.ensureLoaded?.()?.catch?.(() => {});
+      if (!storeSettings) {
+        fetchPublicStoreSettings()
+          .then(settings => {
+            if (currentGen !== loadGeneration) return;
+            if (settings && ('brand_name' in settings || 'shipping_rules_configured' in settings || 'standard_shipping_fee_minor' in settings)) {
+              storeSettings = settings;
+              updateLogisticsBlocks();
+            }
+          })
+          .catch(() => {});
+      }
+
       isLoading = false;
       updateMetadata(prod);
       render();
@@ -627,6 +734,14 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
     load,
     destroy() {
       loadGeneration++;
+      if (unsubscribeCaps) {
+        unsubscribeCaps();
+        unsubscribeCaps = null;
+      }
+      if (addedTimer) {
+        clearTimeout(addedTimer);
+        addedTimer = null;
+      }
       gallery?.destroy();
       gallery = null;
       if (ctaObserver) {

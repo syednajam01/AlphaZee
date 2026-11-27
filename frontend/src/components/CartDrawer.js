@@ -1,11 +1,14 @@
 import { createOverlay } from '../utils/overlay.js';
 import { cart } from '../utils/cart.js';
 import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
+import { fetchPublicStoreSettings } from '../utils/api.js';
 import { storeConfig } from '../data/store-config.js';
+import { buildLiveLogistics } from '../utils/storeLogistics.js';
 import { formatPkr } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl, createSafeImageElement, toVariantUrl } from '../utils/dom.js';
 
 export function createCartDrawer(onCheckout, onExplore) {
+  let cachedSettings = null;
   const backdrop = document.createElement('div');
   backdrop.className = 'drawer-backdrop';
   backdrop.id = 'cart-drawer-backdrop';
@@ -182,6 +185,11 @@ export function createCartDrawer(onCheckout, onExplore) {
   function renderWithCapabilities(state) {
     render(state);
     const availability = capabilities.getState();
+    const logistics = buildLiveLogistics(cachedSettings, availability);
+    const deliverySpan = drawer.querySelector('.cart-delivery-note span');
+    if (deliverySpan) {
+      deliverySpan.textContent = logistics.shippingHeadline;
+    }
     drawer.querySelector('#checkout-availability').textContent = availability.checkoutEnabled
       ? (availability.testMode ? 'SAMPLE / TEST checkout. No real orders.' : 'Review your items and continue to checkout.') : CHECKOUT_UNAVAILABLE;
     if (!availability.checkoutEnabled) {
@@ -195,6 +203,16 @@ export function createCartDrawer(onCheckout, onExplore) {
 
   function open() {
     capabilities.refresh();
+    if (!cachedSettings) {
+      fetchPublicStoreSettings()
+        .then(s => {
+          if (s && ('brand_name' in s || 'shipping_rules_configured' in s || 'standard_shipping_fee_minor' in s)) {
+            cachedSettings = s;
+            renderWithCapabilities(cart.getState());
+          }
+        })
+        .catch(() => {});
+    }
     overlay.open();
     // Reconcile with API in background when drawer is opened
     cart.reconcileWithApi();

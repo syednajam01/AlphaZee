@@ -1,11 +1,12 @@
 import { createOverlay } from '../utils/overlay.js';
 import { cart } from '../utils/cart.js';
-import { fetchProductBySlug, fetchProductById } from '../utils/api.js';
+import { capabilities } from '../utils/capabilities.js';
+import { fetchProductBySlug, fetchProductById, fetchPublicStoreSettings } from '../utils/api.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage } from '../utils/productMedia.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
-import { storeConfig } from '../data/store-config.js';
+import { resolveColorSwatch, buildLiveLogistics } from '../utils/storeLogistics.js';
 
 export function createProductModal(onAddedToCart) {
   const modalContainer = document.createElement('div');
@@ -16,6 +17,7 @@ export function createProductModal(onAddedToCart) {
   modalContainer.setAttribute('aria-label', 'Product details');
 
   let currentProduct = null;
+  let storeSettings = null;
   let selectedSize = null;
   let selectedColor = null;
   let isLoading = false;
@@ -129,12 +131,14 @@ export function createProductModal(onAddedToCart) {
                   ? variants.some(v => v.size === selectedSize && v.color === col)
                   : true;
                 const isSelected = col === selectedColor;
+                const swatchHex = resolveColorSwatch(col);
                 return `
                   <button 
                     class="option-pill ${isSelected ? 'is-selected' : ''} ${!isComboAvailable ? 'is-unavailable' : ''}" 
                     data-color="${escapeHtml(col)}"
-                    style="${!isComboAvailable ? 'opacity: 0.45; text-decoration: line-through;' : ''}">
-                    ${escapeHtml(col || 'Default')}
+                    style="display: inline-flex; align-items: center; gap: 6px; ${!isComboAvailable ? 'opacity: 0.45; text-decoration: line-through;' : ''}">
+                    ${swatchHex ? `<span style="width: 12px; height: 12px; border-radius: 50%; background: ${swatchHex}; border: 1px solid rgba(23,23,23,0.22); flex-shrink: 0;"></span>` : ''}
+                    <span>${escapeHtml(col || 'Default')}</span>
                   </button>
                 `;
               }).join('')}
@@ -176,11 +180,11 @@ export function createProductModal(onAddedToCart) {
             ${!activeVariant ? 'Unavailable Combination' : (!isAvailable ? 'Out of Stock' : (!hasValidPrice ? 'Price Unavailable' : `Add to Cart • ${priceText}`))}
           </button>
           <div style="display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 0.75rem; color: var(--color-text-muted);">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;">
               <rect x="1" y="3" width="15" height="13"></rect>
               <polygon points="16 8 20 8 23 11 23 16 16 16 8"></polygon>
             </svg>
-            <span>${escapeHtml(storeConfig.shippingInfo.standardTime)}.</span>
+            <span id="modal-logistics-line">${escapeHtml(buildLiveLogistics(storeSettings, capabilities.getState()).shippingHeadline)}</span>
           </div>
         </div>
       </div>
@@ -238,6 +242,22 @@ export function createProductModal(onAddedToCart) {
     errorMessage = null;
 
     overlay.open();
+
+    capabilities.ensureLoaded?.()?.then?.(() => {
+      const line = modalContainer.querySelector('#modal-logistics-line');
+      if (line) line.textContent = buildLiveLogistics(storeSettings, capabilities.getState()).shippingHeadline;
+    })?.catch?.(() => {});
+    if (!storeSettings) {
+      fetchPublicStoreSettings()
+        .then(s => {
+          if (s && ('brand_name' in s || 'shipping_rules_configured' in s || 'standard_shipping_fee_minor' in s)) {
+            storeSettings = s;
+            const line = modalContainer.querySelector('#modal-logistics-line');
+            if (line) line.textContent = buildLiveLogistics(storeSettings, capabilities.getState()).shippingHeadline;
+          }
+        })
+        .catch(() => {});
+    }
 
     // If it's a slug or product object missing variants, fetch from API
     const needsFetch = typeof productOrSlug === 'string' || !Array.isArray(productOrSlug?.variants);
