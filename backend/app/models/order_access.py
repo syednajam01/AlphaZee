@@ -26,7 +26,7 @@ class OrderAccessSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     grant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey('order_access_grants.id', ondelete='CASCADE'), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -34,5 +34,5 @@ class OrderAccessAttempt(Base):
     __tablename__ = 'order_access_attempts'
     __table_args__ = (CheckConstraint('attempts > 0', name='ck_order_access_attempts_positive'),)
     key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False)

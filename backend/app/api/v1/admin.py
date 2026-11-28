@@ -23,7 +23,8 @@ from app.api.v1.orders import _order_to_response
 from app.database import get_db
 from app.models.catalog import Variant, Product
 from app.models.inventory import InventoryBalance, SupplierVariant
-from app.models.orders import Order
+from app.models.orders import Order, PaymentReceipt
+from app.services.payment_evidence import payment_evidence_response
 from app.models.shipments import Shipment
 from app.models.suppliers import Supplier, UserAccount
 from app.models.vendor_portal import VendorUser
@@ -127,7 +128,7 @@ class OrderAccessRecoveryRequest(BaseModel):
 def recover_order_access(order_id: uuid.UUID, payload: OrderAccessRecoveryRequest,
                          response: Response, db: Session = Depends(get_db),
                          principal: OwnerPrincipal = Depends(require_owner_session)) -> dict:
-    order = db.get(Order, order_id)
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(404, 'Order not found')
     code, _ = issue_access(db, order, issued_by_user_id=principal.owner.user_id,
@@ -136,6 +137,11 @@ def recover_order_access(order_id: uuid.UUID, payload: OrderAccessRecoveryReques
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return {'order_number': order.order_number, 'access_code': code}
+
+
+@router.get('/orders/payment-evidence/{receipt_id}')
+def download_owner_payment_evidence(receipt_id: uuid.UUID, db: Session = Depends(get_db)) -> Response:
+    return payment_evidence_response(db, PaymentReceipt.id == receipt_id)
 
 
 @router.post('/orders/{order_id}/access-revoke')

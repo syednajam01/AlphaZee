@@ -8,8 +8,13 @@ from fastapi import HTTPException, Request, Response
 
 from app.config import settings
 from app.models.orders import normalize_pakistan_phone
+from app.services.command_fingerprint import lock_command_key
 
 COOKIE_MAX_AGE = 7 * 24 * 60 * 60
+
+
+def lock_checkout_attempt(db, key: str) -> None:
+    lock_command_key(db, key)
 
 
 def checkout_cookie_name():

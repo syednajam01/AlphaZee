@@ -1,12 +1,10 @@
 """Real Docker PostgreSQL restore with SAMPLE data and mocked Blob transport only."""
 import hashlib
-import io
 import json
 from pathlib import Path
 import secrets
 import shutil
 import sys
-import tarfile
 import tempfile
 import time
 from unittest.mock import patch
@@ -40,11 +38,26 @@ def main():
         deploy.run(['docker','exec',source,'psql','-v','ON_ERROR_STOP=1','-U','restore','-d','restore_test','-c',sql])
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary); blobs=root/'sample-blobs';blobs.mkdir()
-            with (blobs/'database.dump').open('wb') as output:
-                deploy.run(['docker','exec',source,'pg_dump','-U','restore','-d','restore_test','-Fc'],output=output)
-            with tarfile.open(blobs/'media.tar.gz','w:gz') as archive:
-                item=tarfile.TarInfo('objects/'+key);item.size=len(content);archive.addfile(item,io.BytesIO(content))
-            receipt={'reference':'sampleaccount/sample-backups/sample-set','database_and_media_quiesced':True,
+            media = root / 'fixture-media'; (media / 'objects').mkdir(parents=True)
+            (media / 'objects' / key).write_bytes(content)
+            backup = object.__new__(deploy.Deployer)
+            backup.config = {'compose_files': []}
+            backup.compose_command = lambda *_: ['docker', 'exec', '-i', source, 'psql', '-XqAt',
+                                                  '-v', 'ON_ERROR_STOP=1', '-U', 'restore', '-d', 'restore_test']
+
+            def dump_with_concurrent_order(*args, output=None):
+                deploy.run(['docker','exec',source,'psql','-U','restore','-d','restore_test','-c',
+                            'INSERT INTO sample_orders VALUES (2)'])
+                finished = deploy.run(['docker','exec',source,'pg_dump','-U','restore','-d','restore_test',
+                                       '-Fc',f'--snapshot={args[-1]}'],output=output)
+                return finished
+
+            backup.live = dump_with_concurrent_order
+            backup.capture_online_backup(blobs, media)
+            with (blobs / 'database.dump').open('rb') as saved:
+                restored_sql = deploy.run(['docker','exec','-i',source,'pg_restore','-a','-t','sample_orders','-f','-'], stdin=saved)
+            assert '\n1\n\\.' in restored_sql and '\n2\n' not in restored_sql
+            receipt={'reference':'sampleaccount/sample-backups/sample-set','database_snapshot_and_media_lock':True,
                      'schema_head':'a81f92c6d430','database_bytes':16*1024**2,'media_bytes':len(content)}
             (blobs/'receipt.json').write_text(json.dumps(receipt))
             config={'state_dir':str(root),'project':project,'backup_storage_account':'sampleaccount',
@@ -62,7 +75,7 @@ def main():
                 proof=verify_restore.verify(config,receipt['reference'],True)
             assert proof['ready_media_verified']==1 and proof['restored_tables']==3
             assert json.loads((root/'proof.json').read_text())['restored_database_and_media'] is True
-            assert real_run(['docker','exec',source,'psql','-U','restore','-d','restore_test','-tAc','SELECT count(*) FROM sample_orders'])=='1'
+            assert real_run(['docker','exec',source,'psql','-U','restore','-d','restore_test','-tAc','SELECT count(*) FROM sample_orders'])=='2'
             print('PASS: real isolated PostgreSQL dump/restore, media checksum, genuine proof creation and source data preservation; Blob transport was synthetic')
     finally:
         if created: deploy.run(['docker','rm','-f',source])

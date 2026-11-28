@@ -12,6 +12,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.services.command_fingerprint import command_fingerprint
 
 from app.models.inventory import SupplierVariant
 from app.models.orders import Order, OrderLine
@@ -234,12 +235,21 @@ def post_manual_charge(
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
+    source_key = f'charge:{supplier_id}:{payload.idempotency_key}' if payload.idempotency_key else None
+    fingerprint = command_fingerprint(payload) if source_key else None
+    if source_key:
+        existing = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.source_event_key == source_key))
+        if existing:
+            if existing.request_fingerprint != fingerprint:
+                raise HTTPException(409, 'This charge key belongs to different charge details.')
+            return existing
     entry = SupplierLedgerEntry(
         supplier_id=supplier_id,
         entry_type=LedgerEntryType.CHARGE.value,
         amount_minor=payload.amount_minor,
         direction=LedgerDirection.CREDIT.value,
-        source_event_key=None,
+        source_event_key=source_key,
+        request_fingerprint=fingerprint,
         order_id=payload.order_id,
         order_line_id=payload.order_line_id,
         reference=payload.reference,
@@ -267,12 +277,21 @@ def post_manual_credit_note(
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
+    source_key = f'credit-note:{supplier_id}:{payload.idempotency_key}' if payload.idempotency_key else None
+    fingerprint = command_fingerprint(payload) if source_key else None
+    if source_key:
+        existing = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.source_event_key == source_key))
+        if existing:
+            if existing.request_fingerprint != fingerprint:
+                raise HTTPException(409, 'This credit key belongs to different credit details.')
+            return existing
     entry = SupplierLedgerEntry(
         supplier_id=supplier_id,
         entry_type=LedgerEntryType.CREDIT_NOTE.value,
         amount_minor=payload.amount_minor,
         direction=LedgerDirection.DEBIT.value,
-        source_event_key=None,
+        source_event_key=source_key,
+        request_fingerprint=fingerprint,
         order_id=payload.order_id,
         reference=payload.reference,
         effective_date=payload.effective_date,
@@ -490,11 +509,13 @@ def post_supplier_payment(
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
+    entry_notes = f"Payment via {payload.payment_method}. {payload.notes or ''}".strip()
     source_key = (
         f"payment:{supplier_id}:{payload.idempotency_key}"
         if payload.idempotency_key
         else None
     )
+    fingerprint = command_fingerprint(payload) if source_key else None
     if source_key:
         existing = db.scalar(
             select(SupplierLedgerEntry).where(
@@ -504,7 +525,8 @@ def post_supplier_payment(
         if existing:
             # Idempotent response: payment already recorded
             if (existing.amount_minor != payload.amount_minor or existing.reference != payload.reference
-                    or existing.effective_date != payload.effective_date):
+                    or existing.effective_date != payload.effective_date or existing.notes != entry_notes
+                    or (existing.request_fingerprint and existing.request_fingerprint != fingerprint)):
                 raise HTTPException(409, 'This payment key belongs to different payment details.')
             existing_allocs = db.scalars(
                 select(SupplierPaymentAllocation).where(
@@ -520,10 +542,11 @@ def post_supplier_payment(
         amount_minor=payload.amount_minor,
         direction=LedgerDirection.DEBIT.value,
         source_event_key=source_key,
+        request_fingerprint=fingerprint,
         reference=payload.reference,
         effective_date=payload.effective_date,
         status="posted",
-        notes=f"Payment via {payload.payment_method}. {payload.notes or ''}".strip(),
+        notes=entry_notes,
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )
@@ -642,11 +665,13 @@ def post_supplier_advance(
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
+    entry_notes = f"Advance via {payload.payment_method}. {payload.notes or ''}".strip()
     source_key = (
         f"advance:{supplier_id}:{payload.idempotency_key}"
         if payload.idempotency_key
         else None
     )
+    fingerprint = command_fingerprint(payload) if source_key else None
     if source_key:
         existing = db.scalar(
             select(SupplierLedgerEntry).where(
@@ -654,6 +679,11 @@ def post_supplier_advance(
             )
         )
         if existing:
+            if (existing.amount_minor, existing.reference, existing.effective_date, existing.notes) != (
+                    payload.amount_minor, payload.reference, payload.effective_date, entry_notes):
+                raise HTTPException(409, 'This advance key belongs to different advance details.')
+            if existing.request_fingerprint and existing.request_fingerprint != fingerprint:
+                raise HTTPException(409, 'This advance key belongs to different advance details.')
             return existing
 
     advance_entry = SupplierLedgerEntry(
@@ -662,10 +692,11 @@ def post_supplier_advance(
         amount_minor=payload.amount_minor,
         direction=LedgerDirection.DEBIT.value,
         source_event_key=source_key,
+        request_fingerprint=fingerprint,
         reference=payload.reference,
         effective_date=payload.effective_date,
         status="posted",
-        notes=f"Advance via {payload.payment_method}. {payload.notes or ''}".strip(),
+        notes=entry_notes,
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )
@@ -756,11 +787,13 @@ def post_supplier_refund(
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
+    entry_notes = f"Supplier refund received via {payload.refund_method}. {payload.notes or ''}".strip()
     source_key = (
         f"refund:{supplier_id}:{payload.idempotency_key}"
         if payload.idempotency_key
         else None
     )
+    fingerprint = command_fingerprint(payload) if source_key else None
     if source_key:
         existing = db.scalar(
             select(SupplierLedgerEntry).where(
@@ -768,6 +801,11 @@ def post_supplier_refund(
             )
         )
         if existing:
+            if (existing.amount_minor, existing.reference, existing.effective_date, existing.notes) != (
+                    payload.amount_minor, payload.reference, payload.effective_date, entry_notes):
+                raise HTTPException(409, 'This refund key belongs to different refund details.')
+            if existing.request_fingerprint and existing.request_fingerprint != fingerprint:
+                raise HTTPException(409, 'This refund key belongs to different refund details.')
             return existing
 
     refund_entry = SupplierLedgerEntry(
@@ -776,10 +814,11 @@ def post_supplier_refund(
         amount_minor=payload.amount_minor,
         direction=LedgerDirection.CREDIT.value,
         source_event_key=source_key,
+        request_fingerprint=fingerprint,
         reference=payload.reference,
         effective_date=payload.effective_date,
         status="posted",
-        notes=f"Supplier refund received via {payload.refund_method}. {payload.notes or ''}".strip(),
+        notes=entry_notes,
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )

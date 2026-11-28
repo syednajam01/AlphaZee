@@ -5,16 +5,19 @@ Configuration is root-owned /etc/alphazee-cicd.json; see the runbook before inst
 """
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 from datetime import datetime, timezone
 import json
 import os
 import platform
 from pathlib import Path, PurePosixPath
+from queue import Empty, Queue
 import re
 import shutil
 import subprocess
 import sys
+from threading import Thread
 import time
 from urllib.request import urlopen
 
@@ -139,12 +142,15 @@ class Deployer:
         if issues:
             raise DeploymentError('VM prerequisites incomplete: ' + '; '.join(issues))
 
-    def compose(self, files, *args, env_file=None, **kwargs):
+    def compose_command(self, files, *args, env_file=None):
         command = ['docker', 'compose', '--project-name', self.config['project'], '--env-file', env_file or self.environment,
                    '--project-directory', self.config['deployment_dir']]
         for path in files:
             command += ['-f', path]
-        return run(command + list(args), **kwargs)
+        return command + list(args)
+
+    def compose(self, files, *args, env_file=None, **kwargs):
+        return run(self.compose_command(files, *args, env_file=env_file), **kwargs)
 
     def live(self, *args, **kwargs):
         return self.compose(self.config['compose_files'], *args, **kwargs)
@@ -213,6 +219,52 @@ class Deployer:
         atomic_json(current_file, baseline)
         return baseline
 
+    @contextmanager
+    def media_backup_snapshot(self):
+        # Keep the same advisory lock used by the catalog publisher. The database
+        # snapshot remains available to pg_dump until this session commits.
+        command = self.compose_command(self.config['compose_files'], 'exec', '-T', 'db', 'sh', '-c',
+            'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"')
+        with subprocess.Popen([str(arg) for arg in command], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as process:
+            try:
+                process.stdin.write(b"SET lock_timeout = '8s';\n"
+                    b"SELECT json_build_object('lock', 1) FROM pg_advisory_lock(7814620193981);\n"
+                    b"BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL idle_in_transaction_session_timeout = '5min';\n"
+                    b"SELECT json_build_object('snapshot', pg_export_snapshot(), 'keys', "
+                    b"ARRAY(SELECT storage_key FROM media_assets WHERE state='ready' ORDER BY storage_key));\n")
+                response = Queue(maxsize=1)
+                reader = Thread(target=lambda: response.put((process.stdout.readline(), process.stdout.readline())),
+                                daemon=True)
+                reader.start()
+                acquired, snapshot = response.get(timeout=15)
+                if not acquired or json.loads(acquired).get('lock') != 1:
+                    raise DeploymentError('Could not acquire the media backup lock.')
+                result = json.loads(snapshot)
+                if (not re.fullmatch(r'[0-9A-Fa-f-]+', result.get('snapshot', ''))
+                        or any(not re.fullmatch(r'[0-9a-f]{32}\.(jpg|png|webp|mp4|webm)', key)
+                               for key in result['keys'])):
+                    raise DeploymentError('Invalid media backup manifest.')
+                yield result
+                process.stdin.write(b"COMMIT;\n\\q\n")
+                if process.wait(timeout=15):
+                    raise DeploymentError('Media backup lost its consistency lock.')
+            except (OSError, ValueError, KeyError, Empty, subprocess.TimeoutExpired):
+                raise DeploymentError('Unable to capture a consistent online media backup.') from None
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def capture_online_backup(self, directory, mount):
+        with self.media_backup_snapshot() as manifest:
+            with (directory / 'database.dump').open('wb') as stream:
+                self.live('exec', '-T', 'db', 'sh', '-c',
+                          'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --snapshot="$1"',
+                          'pg_dump', manifest['snapshot'], output=stream)
+            files = directory / 'media-objects.txt'
+            files.write_text(''.join(f'objects/{key}\n' for key in manifest['keys']), encoding='ascii')
+            run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '-T', files])
+
     def backup(self, sha):
         run(['az', 'login', '--identity', '--output', 'none'])
         public_access = run(['az', 'storage', 'container', 'show', '--auth-mode', 'login',
@@ -239,22 +291,23 @@ class Deployer:
             raise DeploymentError('Not enough free disk to capture a backup without endangering the running database')
         directory = self.state / 'backups' / (sha + '-' + str(time.time_ns()))
         directory.mkdir(parents=True, mode=0o700)
-        # These are the only app writers in the inventoried architecture. Other jobs must be quiesced separately.
-        self.live('stop', '--timeout', '60', 'api')
-        try:
-            dump = directory / 'database.dump'
-            with dump.open('wb') as stream:
-                self.live('exec', '-T', 'db', 'sh', '-c',
-                          'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc', output=stream)
-            with dump.open('rb') as stream:
-                self.live('exec', '-T', 'db', 'pg_restore', '--list', stdin=stream)
-            # tar is system-provided on the Linux VM; originals are only read.
-            run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '.'])
-        finally:
+        online_backup = self.config.get('online_media_backup') is True
+        if online_backup:
+            self.capture_online_backup(directory, mount)
+        else:
+            self.live('stop', '--timeout', '60', 'api')
             try:
-                self.live('start', 'api')
-            except DeploymentError:
-                self.live('up', '-d', '--no-deps', 'api')
+                with (directory / 'database.dump').open('wb') as stream:
+                    self.live('exec', '-T', 'db', 'sh', '-c',
+                              'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc', output=stream)
+                run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '.'])
+            finally:
+                try:
+                    self.live('start', 'api')
+                except DeploymentError:
+                    self.live('up', '-d', '--no-deps', 'api')
+        with (directory / 'database.dump').open('rb') as stream:
+            self.live('exec', '-T', 'db', 'pg_restore', '--list', stdin=stream)
         # Resume customer traffic before uploading the captured, consistent snapshot.
         account = self.config['backup_storage_account']
         container = self.config['backup_container']
@@ -272,7 +325,9 @@ class Deployer:
         receipt = directory / 'receipt.json'
         atomic_json(receipt, {'sha': sha, 'reference': reference, 'schema_head': self.database_head(),
                     'database_bytes': database_bytes, 'media_bytes': media_bytes,
-                    'created_at': datetime.now(timezone.utc).isoformat(), 'database_and_media_quiesced': True})
+                    'created_at': datetime.now(timezone.utc).isoformat(),
+                    'database_and_media_quiesced': not online_backup,
+                    'database_snapshot_and_media_lock': online_backup})
         # Completion manifest is uploaded last. A partial upload never counts as a matched recovery set.
         run(['az', 'storage', 'blob', 'upload', '--auth-mode', 'login', '--account-name', account,
              '--container-name', container, '--name', prefix + '/receipt.json', '--file', receipt,

@@ -38,6 +38,19 @@ class InvalidRemittanceError(ShipmentError):
     """Raised when COD remittance parameters or amounts are invalid."""
 
 
+def _lock_order_and_shipment(db: Session, shipment_id: uuid.UUID) -> tuple[Order, Shipment] | None:
+    order_id = db.scalar(select(Shipment.order_id).where(Shipment.id == shipment_id))
+    if order_id is None:
+        return None
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update()
+                      .execution_options(populate_existing=True))
+    if order is None:
+        return None
+    shipment = db.scalar(select(Shipment).where(Shipment.id == shipment_id, Shipment.order_id == order_id)
+                         .with_for_update().execution_options(populate_existing=True))
+    return (order, shipment) if shipment is not None else None
+
+
 def create_shipment(
     db: Session,
     *,
@@ -148,13 +161,10 @@ def update_shipment_status(
     """
     Update a shipment's delivery status and synchronize parent order & stock lifecycle.
     """
-    parent_id = db.scalar(select(Shipment.order_id).where(Shipment.id == shipment_id))
-    if parent_id:
-        db.scalar(select(Order).where(Order.id == parent_id).with_for_update())
-    shipment = db.scalar(select(Shipment).where(Shipment.id == shipment_id).with_for_update()
-                         .execution_options(populate_existing=True))
-    if not shipment:
+    records = _lock_order_and_shipment(db, shipment_id)
+    if records is None:
         raise ShipmentNotFoundError(f"Shipment {shipment_id} not found.")
+    order, shipment = records
 
     clean_status = status.strip().lower()
     if clean_status not in ALLOWED_SHIPMENT_STATUSES:
@@ -162,7 +172,6 @@ def update_shipment_status(
             f"Invalid shipment status {status!r}. Must be one of {sorted(ALLOWED_SHIPMENT_STATUSES)}."
         )
 
-    order = shipment.order
     if shipment.stock_reconciliation_status == 'legacy_review':
         raise ShipmentError('Legacy shipment requires explicit stock reconciliation before status changes.')
     if clean_status == shipment.status:
@@ -305,11 +314,12 @@ def reconcile_legacy_stock(db: Session, *, shipment_id: uuid.UUID,
                            decisions: dict[uuid.UUID, tuple[bool, int | None]],
                            note: str, actor_user_id: uuid.UUID | None) -> Shipment:
     """Resolve historical deduction ambiguity only from an explicit per-reservation owner decision."""
-    shipment = db.scalar(select(Shipment).where(Shipment.id == shipment_id).with_for_update()
-                          .execution_options(populate_existing=True))
-    if shipment is None or shipment.stock_reconciliation_status != 'legacy_review':
+    records = _lock_order_and_shipment(db, shipment_id)
+    if records is None:
         raise ShipmentError('Legacy shipment requiring reconciliation was not found.')
-    order = db.scalar(select(Order).where(Order.id == shipment.order_id).with_for_update())
+    order, shipment = records
+    if shipment.stock_reconciliation_status != 'legacy_review':
+        raise ShipmentError('Legacy shipment requiring reconciliation was not found.')
     if not note or len(note.strip()) < 5 or len([s for s in order.shipments if s.replacement_return_id is None]) != 1:
         raise ShipmentError('A note and an unambiguous single-shipment order are required.')
     reservations = db.scalars(select(StockReservation).where(

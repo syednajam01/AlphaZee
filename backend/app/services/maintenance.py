@@ -1,0 +1,52 @@
+"""Bounded, restart-safe maintenance for checkout and order access."""
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import logging
+
+from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
+
+from app.config import settings
+from app.database import SessionLocal
+from app.services.order_access import prune_order_access
+from app.services.orders import mark_expired_bank_orders_for_review
+
+
+logger = logging.getLogger(__name__)
+
+
+def run_maintenance_batch():
+    with SessionLocal.begin() as db:
+        db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        if not db.scalar(text('SELECT pg_try_advisory_xact_lock(1774085315, 2019863597)')):
+            return
+        prune_order_access(db, datetime.now(timezone.utc))
+        mark_expired_bank_orders_for_review(db, limit=100)
+
+
+async def _maintenance_loop(stop: asyncio.Event):
+    while not stop.is_set():
+        try:
+            await run_in_threadpool(run_maintenance_batch)
+        except Exception as error:
+            # Never log customer payloads, SQL parameters or credentials.
+            logger.warning('Order maintenance batch failed (%s)', type(error).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=60)
+        except TimeoutError:
+            pass
+
+
+@asynccontextmanager
+async def maintenance_lifespan(_app):
+    if not (settings.is_production and settings.production_maintenance_enabled):
+        yield
+        return
+    stop = asyncio.Event()
+    task = asyncio.create_task(_maintenance_loop(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await task

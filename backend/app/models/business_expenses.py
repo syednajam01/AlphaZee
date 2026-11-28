@@ -82,6 +82,9 @@ class BusinessExpense(Base):
         server_default=text("gen_random_uuid()"),
     )
 
+    idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
+
     category: Mapped[str] = mapped_column(
         String(50),
         nullable=False,

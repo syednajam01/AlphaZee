@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.dependencies.auth import require_owner_session, OwnerPrincipal
+from app.dependencies.auth import require_owner_session, require_session_token
 from app.models.media import MediaAsset
 from app.schemas.media import (
     ProductMediaCommand, CollectionMediaCommand, PosterCommand, StrictCommand,
@@ -49,15 +49,21 @@ class LimitedUploadMiddleware:
         await self.app(scope, bounded_receive, send)
 
 
-@router.post('', status_code=201)
-async def upload(request: Request, principal: OwnerPrincipal = Depends(require_owner_session), db: Session = Depends(get_db)):
+@router.post('', status_code=201, max_body_size=storage.BODY_LIMIT)
+async def upload(request: Request, token: str = Depends(require_session_token), db: Session = Depends(get_db)):
+    # Router authentication already checked the owner. Do not keep that session
+    # locked while the client streams the file or waits for a processing slot.
+    await run_in_threadpool(db.rollback)
     async with upload_slots:
         try:
             async with request.form(max_files=1, max_fields=0) as form:
                 file = form.get('file')
                 if len(form) != 1 or not isinstance(file, UploadFile):
                     raise HTTPException(422, 'Choose exactly one file using the file form field')
-                return await run_in_threadpool(service.ingest, db, file, principal)
+                def authorize_publication():
+                    return require_owner_session(request, token, db)
+
+                return await run_in_threadpool(service.ingest, db, file, authorize_publication=authorize_publication)
         except CatalogError as error:
             raise HTTPException(error.status, error.detail) from None
         except StarletteHTTPException as error:

@@ -65,6 +65,36 @@ describe('Storefront Order API Client & Checkout Cart State', () => {
     }
   });
 
+  it('recovers a committed checkout from a fresh tab using only its opaque attempt key', async () => {
+    const oldWindow = globalThis.window;
+    const shared = new Map();
+    globalThis.window = { localStorage: {
+      getItem: key => shared.get(key) || null,
+      setItem: (key, value) => shared.set(key, value),
+      removeItem: key => shared.delete(key),
+    } };
+    let confirmationKey;
+    global.fetch = async (url, options) => {
+      if (String(url).endsWith('/checkout-session')) return { ok: true, json: async () => ({ ready: true }) };
+      if (String(url).endsWith('/recover')) {
+        assert.equal(options.headers['Idempotency-Key'], confirmationKey);
+        assert.equal(options.body, undefined);
+        return { ok: true, json: async () => ({ id: 'SAMPLE-recovered' }) };
+      }
+      confirmationKey ||= options.headers['Idempotency-Key'];
+      throw new Error('Response lost');
+    };
+    try {
+      const original = await import(`../src/utils/api.js?original-tab=${Date.now()}`);
+      await assert.rejects(original.submitOrder({ customer_name: 'SAMPLE Private Name', items: [] }), /Response lost/);
+      assert(!JSON.stringify([...shared.values()]).includes('SAMPLE Private Name'));
+      const fresh = await import(`../src/utils/api.js?fresh-tab=${Date.now()}`);
+      assert.equal(fresh.getPendingCheckoutAttempt().payload, undefined);
+      assert.equal((await fresh.recoverPendingOrder()).id, 'SAMPLE-recovered');
+      assert.equal(shared.size, 0);
+    } finally { globalThis.window = oldWindow; }
+  });
+
   it('submits order payload and returns created order response', async () => {
     const mockOrderResponse = {
       id: 'ord-12345',

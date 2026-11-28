@@ -1,6 +1,6 @@
 import { createOverlay } from '../utils/overlay.js';
 import { createBrandLogo } from './BrandLogo.js';
-import { fetchOrderStatus, fetchExchangeOptions, uploadReceipt, requestOrderReturn, ApiError } from '../utils/api.js';
+import { fetchOrderStatus, fetchExchangeOptions, uploadReceiptFile, requestOrderReturn, ApiError } from '../utils/api.js';
 import { escapeHtml } from '../utils/dom.js';
 import { formatPkr } from '../utils/money.js';
 
@@ -164,7 +164,7 @@ export function createOrderTrackingModal(onClose) {
           If you haven't uploaded proof of payment yet, please provide the screenshot URL below:
         </p>
         <form id="track-receipt-form" style="display: flex; flex-direction: column; gap: 8px;">
-          <input type="url" id="track-receipt-url" required placeholder="https://storage.alphazee.pk/receipts/proof.png" style="width: 100%; padding: 8px 12px; border: 1px solid #86EFAC; border-radius: var(--radius-btn); font-size: 0.8125rem;" />
+          <label>Payment proof (PNG or JPEG, up to 8 MiB)<input type="file" id="track-receipt-file" required accept="image/png,image/jpeg" class="form-input" /></label>
           <input type="text" id="track-receipt-ref" placeholder="Bank Reference (Optional)" style="width: 100%; padding: 8px 12px; border: 1px solid #86EFAC; border-radius: var(--radius-btn); font-size: 0.8125rem;" />
           <button type="submit" id="btn-track-upload" class="btn btn-primary" style="align-self: flex-start; padding: 6px 14px; font-size: 0.8125rem;">
             Submit Payment Proof
@@ -418,7 +418,8 @@ export function createOrderTrackingModal(onClose) {
 
       receiptForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const url = resultsArea.querySelector('#track-receipt-url').value.trim();
+        const file = resultsArea.querySelector('#track-receipt-file').files[0];
+        if (!file) return;
         const ref = resultsArea.querySelector('#track-receipt-ref').value.trim() || null;
 
         uploadBtn.disabled = true;
@@ -426,10 +427,7 @@ export function createOrderTrackingModal(onClose) {
         statusMsg.style.display = 'none';
 
         try {
-          await uploadReceipt(order.order_number, {
-            receipt_image_url: url,
-            bank_reference: ref,
-          });
+          await uploadReceiptFile(order.order_number, file, ref);
           statusMsg.style.color = '#15803D';
           statusMsg.textContent = 'Receipt submitted! Owner will verify funds before dispatch.';
           statusMsg.style.display = 'block';

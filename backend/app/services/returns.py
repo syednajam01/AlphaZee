@@ -33,6 +33,20 @@ class CustomerOwnershipError(Exception):
     """Raised when customer phone does not match order record."""
 
 
+def _net_merchandise_value(order: Order, line: OrderLine) -> int:
+    if not order.subtotal_minor or not order.discount_amount_minor:
+        return line.line_total_minor
+    # Allocate the discount using a stable order and cumulative integer rounding.
+    # Purchase snapshots already contain all the values needed for older orders.
+    subtotal_before = sum(item.line_total_minor for item in order.lines
+                          if item.fulfillment_kind == 'original' and item.id < line.id)
+    shipping_discount = (order.shipping_rule_snapshot or {}).get('shipping_discount_minor', 0)
+    discount = min(order.subtotal_minor, max(0, order.discount_amount_minor - shipping_discount))
+    before = subtotal_before * discount // order.subtotal_minor
+    through = (subtotal_before + line.line_total_minor) * discount // order.subtotal_minor
+    return max(0, line.line_total_minor - (through - before))
+
+
 def create_return_request(
     db: Session,
     *,
@@ -94,7 +108,7 @@ def create_return_request(
         )
 
     # Calculate default eligible refund amount (minor paisas)
-    default_refund = (line.line_total_minor * quantity // line.quantity
+    default_refund = (_net_merchandise_value(order, line) * quantity // line.quantity
                       if clean_type == 'refund_bank_transfer' else 0)
 
     return_obj = OrderReturn(
@@ -125,9 +139,14 @@ def approve_return_request(
     If return_type is 'exchange' or 'size_exchange', atomically acquires replacement
     stock reservation against active supplier variant and books a replacement shipment.
     """
-    return_obj = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id)
+    order_id = db.scalar(select(OrderReturn.order_id).where(OrderReturn.id == return_id))
+    if order_id is None:
+        raise ValueError(f"Return request {return_id} not found.")
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update()
+                      .execution_options(populate_existing=True))
+    return_obj = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id, OrderReturn.order_id == order_id)
                            .with_for_update().execution_options(populate_existing=True))
-    if return_obj is None:
+    if order is None or return_obj is None:
         raise ValueError(f"Return request {return_id} not found.")
 
     if return_obj.status == 'approved' and return_obj.return_type == 'size_exchange':
@@ -165,12 +184,22 @@ def approve_return_request(
     elif replacement_charge_minor:
         raise ValueError('Replacement charge applies only to exchanges.')
 
-    return_obj.status = "approved"
+    if return_obj.return_type == 'refund_bank_transfer':
+        proposed = return_obj.refund_amount_minor if refund_amount_minor is None else refund_amount_minor
+        already_approved = db.scalar(select(func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0)).where(
+            OrderReturn.order_id == order_id,
+            OrderReturn.return_type == 'refund_bank_transfer',
+            OrderReturn.status.not_in(('requested', 'rejected')),
+        )) or 0
+        if proposed + already_approved > order.total_minor:
+            raise ValueError('Approved refunds cannot exceed the original order total.')
+
     if refund_amount_minor is not None:
         if refund_amount_minor < 0:
             raise ValueError("Refund amount must be non-negative.")
         return_obj.refund_amount_minor = refund_amount_minor
 
+    return_obj.status = 'approved'
     db.flush()
     return return_obj
 

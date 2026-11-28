@@ -141,9 +141,31 @@ def test_production_cookie_has_secure_host_prefix(client, sample_owner, monkeypa
     assert '__Host-alphazee_owner=' in cookie and 'Secure' in cookie and 'Domain=' not in cookie
 
 
+def test_client_address_accepts_only_the_configured_proxy(monkeypatch):
+    from starlette.requests import Request
+    from app.services import client_address as addresses
+
+    monkeypatch.setattr(addresses.settings, 'app_env', 'production')
+    monkeypatch.setattr(addresses.settings, 'trusted_reverse_proxy_host', 'web')
+    monkeypatch.setattr(addresses, '_proxy_addresses', lambda *_: {'172.18.0.4'})
+
+    def request(peer, address):
+        return Request({'type': 'http', 'client': (peer, 1234),
+                        'headers': [(b'x-alphazee-client-ip', address.encode())]})
+
+    assert addresses.client_address(request('172.18.0.4', '2001:db8::1')) == '2001:db8::1'
+    assert addresses.client_address(request('172.18.0.5', '2001:db8::1')) == '172.18.0.5'
+    assert addresses.client_address(request('172.18.0.4', '192.0.2.1, 192.0.2.2')) == '172.18.0.4'
+
+
 def test_all_admin_routes_require_owner_session():
     from app.main import app
-    routes = [r for r in app.routes if r.path.startswith('/api/v1/admin/')]
+    # Recent FastAPI versions resolve included routers through route contexts.
+    routes = []
+    for route in app.routes:
+        contexts = getattr(route, 'effective_route_contexts', None)
+        routes.extend(contexts() if contexts else [route])
+    routes = [route for route in routes if getattr(route, 'path', '').startswith('/api/v1/admin/')]
     assert len(routes) > 15
     for route in routes:
         assert any(dep.call is require_owner_session for dep in route.dependant.dependencies), route.path

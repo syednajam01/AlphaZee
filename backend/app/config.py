@@ -21,9 +21,16 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
     )
+    trusted_reverse_proxy_host: str = ''
+    production_maintenance_enabled: bool = False
 
     # ── Database ─────────────────────────────────────────────────────────────
     database_url: str = "postgresql://alphazee:changeme@localhost:5433/alphazee_dev"
+    database_pool_size: int = Field(default=8, ge=1, le=64)
+    database_pool_overflow: int = Field(default=4, ge=0, le=64)
+    database_pool_timeout_seconds: int = Field(default=5, ge=1, le=30)
+    database_lock_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    database_statement_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
     catalog_media_root: Path = Path(__file__).resolve().parents[2] / '.local' / 'catalog-media'
     media_probe_timeout: int = Field(default=15, ge=1, le=60)
     media_decode_timeout: int = Field(default=30, ge=1, le=120)

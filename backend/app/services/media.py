@@ -64,15 +64,13 @@ def ready(db, identifier, kind=None):
     return asset
 
 
-def ingest(db, upload, owner):
+def ingest(db, upload, owner=None, *, authorize_publication=None):
     kind, extension, limit = storage.upload_type(upload.filename, upload.content_type)
     identifier = uuid.uuid4().hex
     staging, _ = storage.paths()
     path = staging / (identifier + '.upload')
     final = None
     commit_started = False
-    # Cleanup can recognize an active upload even before its metadata exists.
-    db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': staging_lock_key(identifier)})
     try:
         count = 0
         with path.open('xb') as target:
@@ -85,6 +83,11 @@ def ingest(db, upload, owner):
             os.fsync(target.fileno())
         if count == 0: raise CatalogError('empty_media', 'Choose a nonempty media file')
         metadata, extension = storage.validate(path, kind, extension)
+        if authorize_publication:
+            owner = authorize_publication()
+        # The staging file is new and cleanup applies a 24-hour grace period.
+        # Keep the database lock for publication after file validation.
+        db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': staging_lock_key(identifier)})
         reference_lock(db)
         key = identifier + extension
         final = storage.object_path(key)

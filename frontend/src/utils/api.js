@@ -298,17 +298,26 @@ export function fetchProductById(id, { signal = null } = {}) {
  * @returns {Promise<Object>} Created order details
  */
 export async function submitOrder(orderData, idempotencyKey = null) {
-  const pending = getPendingCheckoutAttempt();
   const body = JSON.stringify(orderData);
-  if (pending && JSON.stringify(pending.payload) !== body) {
-    throw new ApiError('A previous checkout may have succeeded. Retry that submission before changing the order.', 409);
-  }
-  const effectiveIdemp = pending?.key || idempotencyKey || orderData.idempotency_key || newCheckoutKey();
-  const attempt = pending || { key: effectiveIdemp, payload: orderData };
-  // The cookie exists before the order request, so a lost response can be
-  // retried with the same browser identity and exact payload after reload.
-  await request('/orders/checkout-session', { cache: 'no-store' });
-  savePendingCheckoutAttempt(attempt);
+  const reserveAttempt = async () => {
+    const pending = getPendingCheckoutAttempt();
+    if (pending?.payload && JSON.stringify(pending.payload) !== body) {
+      throw new ApiError('A previous checkout may have succeeded. Retry that submission before changing the order.', 409);
+    }
+    const key = pending?.key || idempotencyKey || orderData.idempotency_key || newCheckoutKey();
+    const signature = await hashCommand(`${key}:${body}`);
+    if (pending?.signature && signature && pending.signature !== signature) {
+      throw new ApiError('A previous checkout may have succeeded. Recover that submission before changing the order.', 409);
+    }
+    // Keep both cookie creation and reservation under the browser-wide lock.
+    await request('/orders/checkout-session', { cache: 'no-store' });
+    savePendingCheckoutAttempt({ key, signature, payload: orderData });
+    return key;
+  };
+  const locks = globalThis.navigator?.locks;
+  const effectiveIdemp = locks
+    ? await locks.request(PENDING_CHECKOUT_KEY, reserveAttempt)
+    : await reserveAttempt();
   try {
     const order = await request('/orders', {
     method: 'POST',
@@ -318,16 +327,27 @@ export async function submitOrder(orderData, idempotencyKey = null) {
     },
     body,
     });
-    clearPendingCheckoutAttempt();
+    clearPendingCheckoutAttempt(effectiveIdemp);
     return order;
   } catch (error) {
-    if (error instanceof ApiError && [400, 409, 422].includes(error.status)) clearPendingCheckoutAttempt();
+    if (error instanceof ApiError && ([400, 422].includes(error.status) ||
+        (error.status === 409 && (error.data?.detail?.code === 'insufficient_stock' ||
+          error.message.startsWith('Unable to place order: Insufficient stock'))))) {
+      clearPendingCheckoutAttempt(effectiveIdemp);
+    }
     throw error;
   }
 }
 
 const PENDING_CHECKOUT_KEY = 'alphazee_pending_checkout';
+const SHARED_CHECKOUT_KEY = 'alphazee_pending_checkout_id';
 let memoryPendingCheckout = null;
+
+async function hashCommand(value) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 function newCheckoutKey() {
   const bytes = new Uint8Array(24);
@@ -336,30 +356,47 @@ function newCheckoutKey() {
 }
 
 export function getPendingCheckoutAttempt() {
+  let shared;
+  try { shared = JSON.parse(globalThis.window?.localStorage?.getItem(SHARED_CHECKOUT_KEY) || 'null'); } catch {}
+  const sharedKey = shared?.key;
   try {
     const stored = globalThis.window?.sessionStorage?.getItem(PENDING_CHECKOUT_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
-      if (typeof parsed.key === 'string' && parsed.payload && typeof parsed.payload === 'object') return parsed;
+      if (typeof parsed.key === 'string' && parsed.payload && typeof parsed.payload === 'object'
+          && (!sharedKey || sharedKey === parsed.key)) return parsed;
     }
   } catch {}
-  return memoryPendingCheckout;
+  if (memoryPendingCheckout && (!sharedKey || memoryPendingCheckout.key === sharedKey)) return memoryPendingCheckout;
+  return sharedKey ? shared : null;
 }
 
 function savePendingCheckoutAttempt(attempt) {
   memoryPendingCheckout = attempt;
   try { globalThis.window?.sessionStorage?.setItem(PENDING_CHECKOUT_KEY, JSON.stringify(attempt)); } catch {}
+  try {
+    globalThis.window?.localStorage?.setItem(SHARED_CHECKOUT_KEY, JSON.stringify({ key: attempt.key, signature: attempt.signature }));
+  } catch {}
 }
 
-function clearPendingCheckoutAttempt() {
+function clearPendingCheckoutAttempt(key) {
   memoryPendingCheckout = null;
   try { globalThis.window?.sessionStorage?.removeItem(PENDING_CHECKOUT_KEY); } catch {}
+  try {
+    const storage = globalThis.window?.localStorage;
+    if (JSON.parse(storage?.getItem(SHARED_CHECKOUT_KEY) || 'null')?.key === key) storage.removeItem(SHARED_CHECKOUT_KEY);
+  } catch {}
 }
 
 export async function recoverPendingOrder() {
   const attempt = getPendingCheckoutAttempt();
   if (!attempt) return null;
-  return submitOrder(attempt.payload, attempt.key);
+  if (attempt.payload) return submitOrder(attempt.payload, attempt.key);
+  const order = await request('/orders/recover', {
+    method: 'POST', headers: { 'Idempotency-Key': attempt.key },
+  });
+  clearPendingCheckoutAttempt(attempt.key);
+  return order;
 }
 
 /**
@@ -376,6 +413,13 @@ export async function uploadReceipt(orderNumber, receiptData) {
     },
     body: JSON.stringify(receiptData),
   });
+}
+
+export function uploadReceiptFile(orderNumber, file, bankReference) {
+  const body = new FormData();
+  body.append('file', file);
+  if (bankReference) body.append('bank_reference', bankReference);
+  return request(`/orders/${encodeURIComponent(orderNumber)}/receipt-file`, { method: 'POST', body });
 }
 
 /**
@@ -717,11 +761,7 @@ export async function fetchSupplierLedgerSummary(supplierId) {
  * @param {Object} payload { amount_minor, reference, effective_date, notes }
  */
 export async function postSupplierManualCharge(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/charge`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/charge`, payload);
 }
 
 /**
@@ -730,11 +770,7 @@ export async function postSupplierManualCharge(supplierId, payload) {
  * @param {Object} payload { amount_minor, reference, effective_date, notes }
  */
 export async function postSupplierCreditNote(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/credit-note`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/credit-note`, payload);
 }
 
 /**
@@ -797,17 +833,45 @@ export async function applySupplierOpeningBalance(supplierId, payload) {
   });
 }
 
+const pendingFinanceCommands = new Map();
+
+async function postFinanceCommand(endpoint, payload) {
+  if (payload.idempotency_key) return ownerCatalogWrite(endpoint, payload);
+
+  const identity = JSON.stringify([endpoint, payload]);
+  const digest = await hashCommand(identity);
+  const storageKey = digest && `alphazee_finance_command_${digest}`;
+  const reserveKey = () => {
+    let key = pendingFinanceCommands.get(identity);
+    if (storageKey) {
+      try { key = globalThis.localStorage.getItem(storageKey) || key; } catch {}
+    }
+    key ||= newCheckoutKey();
+    pendingFinanceCommands.set(identity, key);
+    if (storageKey) {
+      try { globalThis.localStorage.setItem(storageKey, key); } catch {}
+    }
+    return key;
+  };
+  const locks = globalThis.navigator?.locks;
+  const key = storageKey && locks ? await locks.request(storageKey, reserveKey) : reserveKey();
+  const result = await ownerCatalogWrite(endpoint, { ...payload, idempotency_key: key });
+  pendingFinanceCommands.delete(identity);
+  if (storageKey) {
+    try {
+      if (globalThis.localStorage.getItem(storageKey) === key) globalThis.localStorage.removeItem(storageKey);
+    } catch {}
+  }
+  return result;
+}
+
 /**
  * Record a supplier payment and allocate against charges (VF2).
  * @param {string} supplierId
  * @param {Object} payload { amount_minor, payment_method, reference, effective_date, notes, auto_allocate_fifo, allocations }
  */
 export async function postSupplierPayment(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/payment`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/payment`, payload);
 }
 
 /**
@@ -816,11 +880,7 @@ export async function postSupplierPayment(supplierId, payload) {
  * @param {Object} payload { amount_minor, payment_method, reference, effective_date, notes }
  */
 export async function postSupplierAdvance(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/advance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/advance`, payload);
 }
 
 /**
@@ -843,11 +903,7 @@ export async function allocateSupplierPayment(supplierId, paymentId, payload) {
  * @param {Object} payload { amount_minor, refund_method, reference, effective_date, notes }
  */
 export async function postSupplierRefund(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/refund`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/refund`, payload);
 }
 
 /**
@@ -1088,11 +1144,7 @@ export async function fetchAdminMarketingAnalytics() {
  * @param {Object} payload { category, amount_minor, incurred_date, paid_date, payee, reference, payment_method, linked_shipment_id, linked_return_id, linked_courier_settlement_id, notes }
  */
 export async function createBusinessExpense(payload) {
-  return request('/admin/expenses', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand('/admin/expenses', payload);
 }
 
 /**

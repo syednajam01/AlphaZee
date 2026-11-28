@@ -6,6 +6,21 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 
+def validate_runtime_url(database, runtime_url):
+    try:
+        runtime = make_url(runtime_url)
+    except (ValueError, ArgumentError):
+        raise SystemExit('Use a valid RUNTIME_DATABASE_URL for the API role.') from None
+    if (runtime.drivername != database.drivername or runtime.host != database.host
+            or runtime.port != database.port or runtime.database != database.database or runtime.query
+            or not runtime.username or runtime.username in {database.username, 'postgres', 'public'}
+            or runtime.username.startswith('pg_') or not runtime.password or len(runtime.password) < 24
+            or runtime.password == database.password
+            or any(marker in runtime.password.upper() for marker in ('REPLACE', 'CHANGEME'))):
+        raise SystemExit('The API runtime role must use separate strong credentials for the same PostgreSQL database.')
+    return runtime
+
+
 def main() -> None:
     if os.environ.get('APP_ENV') != 'production':
         raise SystemExit('Production deployment requires APP_ENV=production.')
@@ -45,6 +60,9 @@ def main() -> None:
             database.database != os.environ.get('POSTGRES_DB') or
             database.password != os.environ.get('POSTGRES_PASSWORD')):
         raise SystemExit('DATABASE_URL credentials must match the PostgreSQL service configuration.')
+
+    if runtime_url := os.environ.get('RUNTIME_DATABASE_URL'):
+        validate_runtime_url(database, runtime_url)
 
     print('Production deployment configuration passed preflight.')
 

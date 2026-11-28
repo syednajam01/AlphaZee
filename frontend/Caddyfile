@@ -4,7 +4,9 @@
 	header @release Cache-Control "no-store"
 
 	handle /api/* {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			header_up X-AlphaZee-Client-IP {http.request.remote.host}
+		}
 	}
 
 	handle /assets/* {

@@ -14,17 +14,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.orders import OrderItemRequest
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.dependencies.checkout import require_checkout_enabled
 from app.dependencies.auth import require_trusted_origin
-from app.services.checkout_attempts import mint_checkout_session, require_checkout_session
-from app.models.orders import Order
+from app.services.checkout_attempts import lock_checkout_attempt, mint_checkout_session, require_checkout_session
+from app.models.orders import Order, PaymentReceipt
+from app.config import settings
+from app.services.payment_evidence import MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence
 from app.models.catalog import Variant
-from app.services.order_access import exchange_access_code, issue_access, require_order_access, set_order_session_cookie
+from app.services.order_access import exchange_access_code, issue_checkout_access, require_order_access, set_order_session_cookie
 from app.queries.reservations import InsufficientStockError
 from app.schemas.catalog import CurrencyAmount
 from app.schemas.orders import (
@@ -231,7 +233,7 @@ def create_customer_order(
 
     try:
         order = place_order(db, dto)
-        access_code, session_token = issue_access(db, order)
+        access_code, session_token = issue_checkout_access(db, order)
         db.commit()
         db.refresh(order)
     except CheckoutAttemptConflict as err:
@@ -241,7 +243,7 @@ def create_customer_order(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Unable to place order: {err}",
+            detail={'code': 'insufficient_stock', 'message': f'Unable to place order: {err}'},
         ) from err
     except ValueError as err:
         db.rollback()
@@ -252,6 +254,27 @@ def create_customer_order(
 
     set_order_session_cookie(response, session_token)
     return OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
+
+
+@router.post('/recover', response_model=OrderCreateResponseSchema,
+             dependencies=[Depends(require_checkout_enabled), Depends(require_trusted_origin)])
+def recover_checkout(
+    response: Response,
+    idempotency_key: str = Header(..., alias='Idempotency-Key', min_length=16, max_length=64,
+                                  pattern=r'^[A-Za-z0-9_-]+$'),
+    checkout_session_hash: str = Depends(require_checkout_session),
+    db: Session = Depends(get_db),
+) -> OrderCreateResponseSchema:
+    lock_checkout_attempt(db, idempotency_key)
+    order = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key,
+                                        Order.checkout_session_hash == checkout_session_hash))
+    if order is None:
+        raise HTTPException(404, 'No order has been confirmed for this checkout yet.')
+    access_code, session_token = issue_checkout_access(db, order)
+    result = OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
+    db.commit()
+    set_order_session_cookie(response, session_token)
+    return result
 
 
 @router.post('/access', response_model=OrderResponseSchema,
@@ -289,6 +312,8 @@ def upload_order_receipt(
     db: Session = Depends(get_db),
 ) -> OrderResponseSchema:
     order = require_order_access(db, request, order_number=order_number)
+    if settings.is_production:
+        raise HTTPException(410, 'Refresh checkout and upload the payment proof file directly.')
 
     if order.payment_method != "bank_transfer":
         raise HTTPException(
@@ -296,16 +321,44 @@ def upload_order_receipt(
             detail="Receipt upload is only applicable for Bank Transfer orders.",
         )
 
-    upload_payment_receipt(
-        db,
-        order_id=order.id,
-        receipt_image_url=payload.receipt_image_url,
-        bank_reference=payload.bank_reference,
-    )
-    db.commit()
+    try:
+        upload_payment_receipt(
+            db,
+            order_id=order.id,
+            receipt_image_url=payload.receipt_image_url,
+            bank_reference=payload.bank_reference,
+        )
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from error
     db.refresh(order)
 
     return _order_to_response(order)
+
+
+@router.post('/{order_number}/receipt-file', response_model=OrderResponseSchema,
+             dependencies=[Depends(require_trusted_origin)], max_body_size=MAX_EVIDENCE_BYTES + 65536)
+def upload_order_receipt_file(order_number: str, request: Request, file: UploadFile = File(...),
+                              bank_reference: str | None = Form(default=None, max_length=100),
+                              db: Session = Depends(get_db)) -> OrderResponseSchema:
+    order = require_order_access(db, request, order_number=order_number)
+    try:
+        store_payment_evidence(db, order, file.file, bank_reference)
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(409, str(error)) from error
+    db.refresh(order)
+    return _order_to_response(order)
+
+
+@router.get('/{order_number}/payment-evidence/{digest}')
+def download_customer_payment_evidence(order_number: str, digest: str, request: Request,
+                                       db: Session = Depends(get_db)) -> Response:
+    order = require_order_access(db, request, order_number=order_number)
+    url = f'/api/v1/orders/{order.order_number}/payment-evidence/{digest}'
+    return payment_evidence_response(db, PaymentReceipt.receipt_image_url == url)
 
 
 @router.get(

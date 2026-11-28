@@ -15,6 +15,7 @@ from app.models.orders import Order, OrderLine
 from app.models.suppliers import Supplier
 from app.services.orders import CreateOrderDTO, OrderItemDTO, place_order, confirm_supplier_acceptance, deliver_order
 from app.services.shipments import create_shipment
+from app.services.finance import FinanceError, record_refund_execution
 from app.services.returns import (
     approve_return_request,
     complete_return_and_restock,
@@ -132,6 +133,37 @@ def test_return_lifecycle_and_restock(db_session: Session, setup_order_with_stoc
     assert bal_m.on_hand == initial_on_hand + line.quantity
 
 
+def test_discounted_order_refunds_respect_total_across_returns(db_session, setup_order_with_stock):
+    order = setup_order_with_stock['order']
+    line = setup_order_with_stock['line']
+    order.discount_amount_minor = 200000
+    order.total_minor = order.subtotal_minor - order.discount_amount_minor
+    db_session.flush()
+
+    returns = []
+    for index in range(2):
+        ret = create_return_request(db_session, order_id=order.id, order_line_id=line.id,
+                                    return_type='refund_bank_transfer', reason='damaged_defective')
+        assert ret.refund_amount_minor == 200000
+        approve_return_request(db_session, return_id=ret.id)
+        receive_return_items(db_session, return_id=ret.id, received_quantity=1)
+        inspect_return_items(db_session, return_id=ret.id, sellable_quantity=1, damaged_quantity=0)
+        complete_return_and_restock(db_session, return_id=ret.id)
+        returns.append(ret)
+    # Existing returns may have been approved against gross prices.
+    for ret in returns:
+        ret.refund_amount_minor = 300000
+    db_session.flush()
+
+    record_refund_execution(db_session, return_id=returns[0].id, amount_minor=300000,
+                            reference='SAMPLE-DISCOUNT-FIRST', channel='bank_transfer')
+    with pytest.raises(FinanceError, match='original order total'):
+        record_refund_execution(db_session, return_id=returns[1].id, amount_minor=100001,
+                                reference='SAMPLE-DISCOUNT-EXCESS', channel='bank_transfer')
+    record_refund_execution(db_session, return_id=returns[1].id, amount_minor=100000,
+                            reference='SAMPLE-DISCOUNT-REMAINDER', channel='bank_transfer')
+
+
 def test_returns_api_endpoints(admin_client: TestClient, db_session: Session, setup_order_with_stock):
     data = setup_order_with_stock
     order = data["order"]
@@ -188,6 +220,11 @@ def test_returns_api_endpoints(admin_client: TestClient, db_session: Session, se
         'amount_minor': 200000, 'reference': 'BANK-REFUND-01', 'channel': 'bank_transfer',
     })
     assert partial.status_code == 200, partial.text
+    repeated = admin_client.post(f'/api/v1/admin/returns/{ret_id}/refund-executions', json={
+        'amount_minor': 200000, 'reference': 'bank-refund-01', 'channel': 'bank_transfer',
+    })
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json() == partial.json()
     assert admin_client.post(f'/api/v1/admin/returns/{ret_id}/refund-executions', json={
         'amount_minor': 10000, 'reference': 'bank-refund-01', 'channel': 'bank_transfer',
     }).status_code == 422

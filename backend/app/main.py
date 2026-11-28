@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
 
 from app.api.v1 import admin as admin_router
 from app.api.v1 import auth as auth_router
@@ -34,11 +35,14 @@ from app.api.v1 import vendor_portal as vendor_portal_router
 from app.api.v1 import admin_vendor_users as admin_vendor_users_router
 from app.api.v1 import store_settings as store_settings_router
 from app.config import settings
+from app.services.maintenance import maintenance_lifespan
 
 # ── Application instance ──────────────────────────────────────────────────────
 # Swagger UI (/docs) and ReDoc (/redoc) are disabled in production to avoid
 # exposing schema details. Set DEBUG=true in .env to enable them locally.
 app = FastAPI(
+    max_body_size=2 * 1024 * 1024,
+    lifespan=maintenance_lifespan,
     title=settings.app_title,
     version=settings.app_version,
     description=(
@@ -101,6 +105,13 @@ async def validation_error(request: Request, error: RequestValidationError):
         # Do not reflect passwords from invalid request bodies in errors.
         return JSONResponse({'detail': 'Invalid login request'}, status_code=422)
     return await request_validation_exception_handler(request, error)
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(DatabaseTimeout)
+async def database_unavailable(_request: Request, _error):
+    return JSONResponse({'detail': 'The store is busy or temporarily unavailable. Retry your last action.'},
+                        status_code=503, headers={'Retry-After': '2', 'Cache-Control': 'no-store'})
 
 
 @app.get("/api/v1/storefront/capabilities")

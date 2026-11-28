@@ -65,12 +65,16 @@ def test_checkout_replay_checks_payload_and_session(client, db_session):
     headers = {'Origin': 'http://localhost:3000', 'Idempotency-Key': f'chk_{uuid.uuid4().hex}'}
     first = client.post('/api/v1/orders', json=payload, headers=headers)
     assert first.status_code == 201
+    recovered = client.post('/api/v1/orders/recover', headers=headers)
+    assert recovered.status_code == 200
+    assert recovered.json()['id'] == first.json()['id']
     assert client.post('/api/v1/orders', json={**payload, 'customer_name': 'Changed Buyer'},
                        headers=headers).status_code == 409
     client.cookies.clear()
     client.get('/api/v1/orders/checkout-session')
     foreign = client.post('/api/v1/orders', json=payload, headers=headers)
     assert foreign.status_code == 409
+    assert client.post('/api/v1/orders/recover', headers=headers).status_code == 404
     assert first.json()['order_number'] not in foreign.text
     assert len(db_session.scalars(select(Order).where(Order.customer_name == 'SAMPLE Buyer')).all()) == 1
     assert get_inventory_summary(db_session, item['sv'].id).held == 1
@@ -256,7 +260,8 @@ def test_post_order_insufficient_stock_returns_409(client, db_session):
 
     res = _post_order(client, payload)
     assert res.status_code == 409
-    assert "Insufficient stock" in res.json()["detail"]
+    assert res.json()['detail']['code'] == 'insufficient_stock'
+    assert 'Insufficient stock' in res.json()['detail']['message']
 
 
 def test_post_order_invalid_phone_returns_422(client, db_session):
@@ -278,7 +283,7 @@ def test_post_order_invalid_phone_returns_422(client, db_session):
     assert res.status_code == 422
 
 
-def test_receipt_upload_and_tracking(client, db_session):
+def test_receipt_upload_and_tracking(client, db_session, admin_client):
     item = _create_catalog_item(db_session, on_hand=5, price_minor=250000)
 
     # 1. Place Bank Transfer order
@@ -315,6 +320,11 @@ def test_receipt_upload_and_tracking(client, db_session):
     assert receipt_data["receipts"][0]["receipt_image_url"] == "https://storage.alphazee.pk/receipts/proof-123.jpg"
     assert receipt_data["receipts"][0]["bank_reference"] == "TXN998877"
 
+    replay = client.post(f"/api/v1/orders/{order_num}/receipt", json=receipt_payload,
+                         headers={'Origin': 'http://localhost:3000'})
+    assert replay.status_code == 200
+    assert replay.json()['receipts'] == receipt_data['receipts']
+
     # 3. Track order
     track_res = client.get(f"/api/v1/orders/{order_num}?phone=03451234567")
     assert track_res.status_code == 200
@@ -327,6 +337,29 @@ def test_receipt_upload_and_tracking(client, db_session):
     other_client = TestClient(app)
     bad_track_res = other_client.get(f"/api/v1/orders/{order_num}?phone=03451234567")
     assert bad_track_res.status_code == 404
+
+    from io import BytesIO
+    from PIL import Image
+    proof = BytesIO()
+    Image.new('RGB', (10, 10), 'white').save(proof, format='PNG')
+    evidence = {'file': ('proof.png', proof.getvalue(), 'image/png')}
+    evidence_url = f'/api/v1/orders/{order_num}/receipt-file'
+    proof_headers = {'Origin': 'http://localhost:3000'}
+    report = client.post(evidence_url, files=evidence, data={'bank_reference': 'SAMPLE PNG'}, headers=proof_headers)
+    assert report.status_code == 200, report.text
+    receipt = next(row for row in report.json()['receipts'] if row['bank_reference'] == 'SAMPLE PNG')
+    repeated = client.post(evidence_url, files=evidence, data={'bank_reference': 'SAMPLE PNG'}, headers=proof_headers)
+    assert repeated.json()['receipts'] == report.json()['receipts']
+    customer_evidence = receipt['receipt_image_url']
+    owner_evidence = f"/api/v1/admin/orders/payment-evidence/{receipt['id']}"
+    assert other_client.get(customer_evidence).status_code == 404
+    assert client.get(owner_evidence).status_code == 401
+    assert client.get(customer_evidence).content == proof.getvalue()
+    owner_download = admin_client.get(owner_evidence)
+    assert owner_download.status_code == 200
+    assert owner_download.headers['Cache-Control'] == 'no-store'
+    assert owner_download.content == proof.getvalue()
+
     restored = other_client.post('/api/v1/orders/access', json={
         'order_number': order_num, 'access_code': order_res.json()['access_code']},
         headers={'Origin': 'http://localhost:3000'})
@@ -344,7 +377,9 @@ def test_order_access_is_scoped_hashed_and_revocable(client, db_session):
         'shipping_province': 'Punjab', 'payment_method': 'cod',
         'items': [{'variant_id': item['variant'].id, 'quantity': 1}],
     }
-    first = _post_order(client, payload)
+    assert client.get('/api/v1/orders/checkout-session').status_code == 200
+    first_headers = {'Origin': 'http://localhost:3000', 'Idempotency-Key': f'chk_{uuid.uuid4().hex}'}
+    first = client.post('/api/v1/orders', json=payload, headers=first_headers)
     second = _post_order(client, payload)
     assert first.status_code == second.status_code == 201
     first_number = first.json()['order_number']
@@ -364,6 +399,8 @@ def test_order_access_is_scoped_hashed_and_revocable(client, db_session):
     assert client.get(f'/api/v1/orders/{first_number}').status_code == 200
     revoke_order_access(db_session, uuid.UUID(first.json()['id']))
     db_session.commit()
+    assert client.post('/api/v1/orders', json=payload, headers=first_headers).status_code == 403
+    assert client.post('/api/v1/orders/recover', headers=first_headers).status_code == 403
     assert client.get(f'/api/v1/orders/{first_number}').status_code == 404
     assert client.post('/api/v1/orders/access', json={
         'order_number': first_number, 'access_code': first_code},
@@ -400,3 +437,37 @@ def test_owner_assisted_access_recovery_requires_note_and_supports_revoke(admin_
     assert customer.get(f'/api/v1/orders/{order.order_number}').status_code == 200
     assert admin_client.post(f'/api/v1/admin/orders/{order.id}/access-revoke').status_code == 200
     assert customer.get(f'/api/v1/orders/{order.order_number}').status_code == 404
+
+
+def test_order_access_pruning_keeps_live_and_revoked_grant_records(client, db_session):
+    from datetime import datetime, timedelta, timezone
+    from app.models.order_access import OrderAccessAttempt, OrderAccessGrant, OrderAccessSession
+    from app.services.order_access import prune_order_access, revoke_order_access
+
+    item = _create_catalog_item(db_session, on_hand=2)
+    result = _post_order(client, {
+        'customer_name': 'SAMPLE Buyer', 'customer_phone': '03001234567',
+        'shipping_address_line1': 'SAMPLE Street 1', 'shipping_city': 'Lahore',
+        'shipping_province': 'Punjab', 'payment_method': 'cod',
+        'items': [{'variant_id': item['variant'].id, 'quantity': 1}],
+    })
+    assert result.status_code == 201
+    order_id = uuid.UUID(result.json()['id'])
+    grant = db_session.scalar(select(OrderAccessGrant).where(OrderAccessGrant.order_id == order_id))
+    now = datetime.now(timezone.utc)
+    db_session.add_all([
+        OrderAccessAttempt(key_hash='a' * 64, attempts=1, window_started_at=now - timedelta(days=2)),
+        OrderAccessAttempt(key_hash='b' * 64, attempts=1, window_started_at=now),
+        OrderAccessSession(token_hash='c' * 64, grant_id=grant.id, created_at=now - timedelta(days=2),
+                           expires_at=now - timedelta(days=1)),
+    ])
+    db_session.flush()
+    prune_order_access(db_session, now, batch_size=1)
+    assert db_session.get(OrderAccessAttempt, 'a' * 64) is None
+    assert db_session.get(OrderAccessAttempt, 'b' * 64) is not None
+    assert db_session.get(OrderAccessSession, 'c' * 64) is None
+    assert client.get(f"/api/v1/orders/{result.json()['order_number']}").status_code == 200
+    revoke_order_access(db_session, order_id)
+    prune_order_access(db_session, now)
+    db_session.refresh(grant)
+    assert grant.revoked_at is not None

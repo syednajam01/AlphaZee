@@ -191,6 +191,7 @@ class SupplierLedgerEntry(Base):
     direction: Mapped[str] = mapped_column(String(16), nullable=False)
 
     source_event_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     order_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

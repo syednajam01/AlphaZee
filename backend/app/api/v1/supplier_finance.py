@@ -37,6 +37,7 @@ from app.models.suppliers import Supplier
 from app.models.vendor_portal import VendorUser
 from sqlalchemy import func, select
 from app.services import supplier_finance as service
+from app.services.command_fingerprint import require_finance_command_key
 
 router = APIRouter(
     prefix="/admin/suppliers",
@@ -197,6 +198,7 @@ def post_manual_charge_endpoint(
     principal: OwnerPrincipal = Depends(require_owner_session),
     db: Session = Depends(get_db),
 ) -> SupplierLedgerEntrySchema:
+    require_finance_command_key(payload.idempotency_key)
     entry = service.post_manual_charge(
         db,
         supplier_id=supplier_id,
@@ -218,6 +220,7 @@ def post_manual_credit_note_endpoint(
     principal: OwnerPrincipal = Depends(require_owner_session),
     db: Session = Depends(get_db),
 ) -> SupplierLedgerEntrySchema:
+    require_finance_command_key(payload.idempotency_key)
     entry = service.post_manual_credit_note(
         db,
         supplier_id=supplier_id,
@@ -319,6 +322,7 @@ def post_supplier_payment_endpoint(
     principal: OwnerPrincipal = Depends(require_owner_session),
     db: Session = Depends(get_db),
 ) -> SupplierLedgerEntrySchema:
+    require_finance_command_key(payload.idempotency_key)
     payment_entry, allocs = service.post_supplier_payment(
         db,
         supplier_id=supplier_id,
@@ -346,6 +350,7 @@ def post_supplier_advance_endpoint(
     principal: OwnerPrincipal = Depends(require_owner_session),
     db: Session = Depends(get_db),
 ) -> SupplierLedgerEntrySchema:
+    require_finance_command_key(payload.idempotency_key)
     advance_entry = service.post_supplier_advance(
         db,
         supplier_id=supplier_id,
@@ -389,6 +394,7 @@ def post_supplier_refund_endpoint(
     principal: OwnerPrincipal = Depends(require_owner_session),
     db: Session = Depends(get_db),
 ) -> SupplierLedgerEntrySchema:
+    require_finance_command_key(payload.idempotency_key)
     refund_entry = service.post_supplier_refund(
         db,
         supplier_id=supplier_id,

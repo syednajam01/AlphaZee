@@ -4,12 +4,13 @@ import threading
 import uuid
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
 from app.models.finance import CourierSettlementEntry
 from app.models.shipments import Shipment
 from app.services.finance import FinanceError, record_settlement
+from app.services.shipments import ShipmentError, reconcile_legacy_stock, update_shipment_status
 
 
 @pytest.fixture
@@ -69,3 +70,40 @@ def test_simultaneous_partial_receipts_cannot_exceed_collected_cod(test_engine, 
         assert shipment.cod_remitted_amount_minor == 70000
         assert shipment.settlement_outstanding_minor == 30000
         assert shipment.cod_remittance_status == 'partial'
+
+
+@pytest.mark.parametrize('operation', ['status', 'reconcile'])
+def test_legacy_shipment_operations_wait_on_order_before_locking_shipment(
+    test_engine, delivered_cod_shipment, operation,
+):
+    shipment_id, _ = delivered_cod_shipment
+    with test_engine.begin() as connection:
+        order_id = connection.scalar(text("UPDATE shipments SET stock_reconciliation_status='legacy_review' "
+                                          'WHERE id=:id RETURNING order_id'), {'id': shipment_id})
+
+    waiting_on_order = threading.Event()
+
+    def worker():
+        with Session(test_engine) as db:
+            @event.listens_for(db.connection(), 'before_cursor_execute')
+            def observe_order_lock(_conn, _cursor, statement, _params, _context, _many):
+                if 'FROM orders' in statement and 'FOR UPDATE' in statement:
+                    waiting_on_order.set()
+
+            with pytest.raises(ShipmentError):
+                if operation == 'reconcile':
+                    reconcile_legacy_stock(db, shipment_id=shipment_id, decisions={},
+                                           note='SAMPLE reconciliation', actor_user_id=None)
+                else:
+                    update_shipment_status(db, shipment_id=shipment_id, status='delivered')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with test_engine.begin() as connection:
+            connection.execute(text('SELECT id FROM orders WHERE id=:id FOR UPDATE'), {'id': order_id})
+            future = pool.submit(worker)
+            assert waiting_on_order.wait(timeout=10)
+            # The competing transaction has reached the order lock. The shipment
+            # must still be available to the transaction that holds the parent.
+            assert connection.scalar(text('SELECT id FROM shipments WHERE id=:id FOR UPDATE NOWAIT'),
+                                     {'id': shipment_id}) == shipment_id
+        future.result(timeout=10)

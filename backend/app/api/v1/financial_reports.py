@@ -1,9 +1,11 @@
 """API endpoints for VF4 Financial Reports, Period P&L, Per-Order Economics, and CSV Exports."""
 
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Annotated, Optional, Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -19,6 +21,18 @@ router = APIRouter(
     tags=["Financial Reports"],
     dependencies=[Depends(require_owner_session)],
 )
+
+
+@contextmanager
+def _csv_snapshot(db: Session):
+    # Start the report snapshot after the authorization read transaction.
+    if not isinstance(db.get_bind(), Engine):
+        yield
+        return
+    db.rollback()
+    with db.begin():
+        db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        yield
 
 
 @router.get(
@@ -80,8 +94,12 @@ def export_order_economics_csv_endpoint(
     status_filter: Optional[str] = Query(None, alias='status'), search: Optional[str] = Query(None),
     order_id: Optional[str] = Query(None), db: Session = Depends(get_db),
 ) -> Response:
-    csv_data = report_service.export_order_economics_csv(db, start_date=start_date, end_date=end_date,
-        status=status_filter, search=search, order_id=order_id)
+    try:
+        with _csv_snapshot(db):
+            csv_data = report_service.export_order_economics_csv(db, start_date=start_date, end_date=end_date,
+                status=status_filter, search=search, order_id=order_id)
+    except report_service.ReportExportTooLarge as error:
+        raise HTTPException(413, str(error)) from error
     filename = f"alphazee_order_economics_{date.today().isoformat()}.csv"
     return Response(
         content=csv_data,
@@ -102,9 +120,8 @@ def export_period_pnl_csv_endpoint(
     end_date: Optional[date] = Query(None, description="End date (YYYY-MM-DD)"),
     db: Session = Depends(get_db),
 ) -> Response:
-    csv_data = report_service.export_period_pnl_csv(
-        db, start_date=start_date, end_date=end_date
-    )
+    with _csv_snapshot(db):
+        csv_data = report_service.export_period_pnl_csv(db, start_date=start_date, end_date=end_date)
     filename = f"alphazee_financial_pnl_{date.today().isoformat()}.csv"
     return Response(
         content=csv_data,

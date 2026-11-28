@@ -29,6 +29,8 @@ services:
         PRODUCTION_CHECKOUT_ENABLED: ${PRODUCTION_CHECKOUT_ENABLED:-false}
         ALLOWED_ORIGINS: https://${SITE_DOMAIN:?Set SITE_DOMAIN}
         SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
+        TRUSTED_REVERSE_PROXY_HOST: web
+        PRODUCTION_MAINTENANCE_ENABLED: "true"
         BANK_NAME: ${BANK_NAME:-}
         BANK_ACCOUNT_TITLE: ${BANK_ACCOUNT_TITLE:-}
         BANK_ACCOUNT_NUMBER: ${BANK_ACCOUNT_NUMBER:-}
@@ -36,7 +38,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
-    command: ["sh", "-c", "python scripts/check_production_deployment.py && alembic upgrade head"]
+      RUNTIME_DATABASE_URL: ${RUNTIME_DATABASE_URL:-}
+    command: ["sh", "-c", "python scripts/check_production_deployment.py && alembic upgrade head && python scripts/provision_runtime_database_role.py"]
     depends_on:
       db:
         condition: service_healthy
@@ -45,7 +48,9 @@ services:
   api:
     image: alphazee-api:${IMAGE_TAG:-local}
     build: ./backend
-    environment: *api_environment
+    environment:
+      <<: *api_environment
+      DATABASE_URL: ${RUNTIME_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL using the db service hostname}}
     volumes:
       - catalog_media:/var/lib/alphazee/catalog-media
     depends_on:

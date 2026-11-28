@@ -85,6 +85,28 @@ def test_image_limit_pixel_limit_and_normalization(admin_client, monkeypatch):
     assert b'<script>' not in admin_client.get(response.json()['url']).content
 
 
+def test_upload_validates_without_a_session_lock_and_rechecks_auth_before_publish(
+    admin_client, db_session, monkeypatch, isolated_media,
+):
+    from sqlalchemy import update
+    from app.models.auth import OwnerSession
+
+    validate = media_storage.validate
+
+    def revoke_during_validation(*args, **kwargs):
+        assert not db_session.in_transaction()
+        result = validate(*args, **kwargs)
+        db_session.execute(update(OwnerSession).values(revoked_at=text('CURRENT_TIMESTAMP')))
+        db_session.commit()
+        return result
+
+    monkeypatch.setattr(media_storage, 'validate', revoke_during_validation)
+    response = admin_client.post('/api/v1/admin/media', files={'file': ('sample.png', image_bytes(), 'image/png')})
+    assert response.status_code == 401, response.text
+    assert not list((isolated_media / 'objects').iterdir())
+    assert not list((isolated_media / 'staging').iterdir())
+
+
 def test_staged_file_compensation_on_database_error(admin_client, db_session, monkeypatch, isolated_media):
     original = db_session.flush
     def fail(*args, **kwargs):

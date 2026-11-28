@@ -62,6 +62,7 @@ class SupplierLedgerEntrySchema(BaseModel):
 
 
 class ManualChargeRequest(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
     amount_minor: int = Field(gt=0, description="Amount in paisas (positive)")
     reference: str = Field(min_length=1, max_length=120, description="Invoice or reference number")
     effective_date: date = Field(description="Date the charge was incurred")
@@ -71,6 +72,7 @@ class ManualChargeRequest(BaseModel):
 
 
 class ManualCreditNoteRequest(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
     amount_minor: int = Field(gt=0, description="Credit amount in paisas (positive)")
     reference: str = Field(min_length=1, max_length=120, description="Credit note or agreement reference")
     effective_date: date = Field(description="Date credit was accepted by vendor")

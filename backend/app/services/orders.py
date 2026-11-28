@@ -12,12 +12,11 @@ Coordinates:
 from __future__ import annotations
 
 import uuid
-import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
@@ -31,7 +30,7 @@ from app.models.orders import (
 )
 from app.models.inventory import InventoryBalance
 from app.models.promotions import Coupon
-from app.services.checkout_attempts import fingerprint_order
+from app.services.checkout_attempts import fingerprint_order, lock_checkout_attempt
 from app.config import settings
 from app.queries.inventory import get_active_supplier_variant
 from app.queries.reservations import (
@@ -117,8 +116,7 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
     if clean_idemp:
         # Transaction-scoped across every API worker. The second request waits
         # until the first commits, then reads the authoritative order row.
-        lock_id = int.from_bytes(hashlib.sha256(clean_idemp.encode()).digest()[:8], 'big', signed=True)
-        db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': lock_id})
+        lock_checkout_attempt(db, clean_idemp)
         existing_order = db.scalars(
             select(Order).where(Order.idempotency_key == clean_idemp)
         ).first()
@@ -213,6 +211,8 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
         )
         discount_amount_minor = coupon_res.discount_amount_minor
         applied_coupon_code = coupon_res.code
+        shipping_rule_snapshot = {**shipping_rule_snapshot,
+                                  'shipping_discount_minor': discount_amount_minor if coupon_res.is_free_shipping else 0}
         record_coupon_usage(db, coupon_res.code)
 
     # Lock every shared balance in a stable order before creating any line or
@@ -301,9 +301,22 @@ def upload_payment_receipt(
     order_id: uuid.UUID,
     receipt_image_url: str,
     bank_reference: str | None = None,
+    max_receipts: int | None = None,
 ) -> PaymentReceipt:
     """Record an uploaded bank payment receipt screenshot for an order."""
     order = _locked_order(db, order_id)
+    clean_url = receipt_image_url.strip()
+    clean_reference = (bank_reference or '').strip() or None
+    existing = db.scalars(select(PaymentReceipt).where(
+        PaymentReceipt.order_id == order.id,
+        PaymentReceipt.receipt_image_url == clean_url,
+        PaymentReceipt.bank_reference == clean_reference,
+    ).order_by(PaymentReceipt.id).limit(1)).first()
+    if existing is not None:
+        return existing
+    if max_receipts and db.scalar(select(PaymentReceipt.id).where(PaymentReceipt.order_id == order.id)
+                                 .order_by(PaymentReceipt.id).offset(max_receipts - 1).limit(1)) is not None:
+        raise ValueError('This order has reached its payment proof limit. Contact AlphaZee to add more evidence.')
     if (order.payment_method != 'bank_transfer' or order.payment_status != 'pending'
             or order.payment_instructions_sent_at is None
             or order.order_status in ('cancelled', 'delivered', 'rto')):
@@ -314,8 +327,8 @@ def upload_payment_receipt(
 
     receipt = PaymentReceipt(
         order_id=order.id,
-        receipt_image_url=receipt_image_url.strip(),
-        bank_reference=bank_reference.strip() if bank_reference else None,
+        receipt_image_url=clean_url,
+        bank_reference=clean_reference,
     )
     db.add(receipt)
     db.flush()
@@ -475,7 +488,7 @@ def record_payment_instructions_sent(db: Session, *, order_id: uuid.UUID, actor_
     return order
 
 
-def mark_expired_bank_orders_for_review(db: Session) -> list[Order]:
+def mark_expired_bank_orders_for_review(db: Session, *, limit: int | None = None) -> list[Order]:
     """Flag expired unpaid transfers; keep their physical stock and holds intact."""
     now = _utcnow()
     stmt = (
@@ -492,6 +505,8 @@ def mark_expired_bank_orders_for_review(db: Session) -> list[Order]:
         .order_by(Order.id)
         .with_for_update(skip_locked=True)
     )
+    if limit is not None:
+        stmt = stmt.limit(limit)
     expired_orders = db.scalars(stmt).all()
     for order in expired_orders:
         order.payment_review_status = 'required'

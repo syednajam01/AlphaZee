@@ -5,7 +5,7 @@ import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
 import { storeConfig } from '../data/store-config.js';
 import { formatPkr } from '../utils/money.js';
 import { escapeHtml, createSafeImageElement } from '../utils/dom.js';
-import { fetchCheckoutQuote, submitOrder, uploadReceipt, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
+import { fetchCheckoutQuote, submitOrder, uploadReceiptFile, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
 import { getStoredUtmParams } from '../utils/utm.js';
 
 export function createCheckoutView(onClose) {
@@ -601,7 +601,7 @@ export function createCheckoutView(onClose) {
             Upload Proof of Payment (Receipt Screenshot)
           </h4>
           <form id="receipt-upload-form" style="display: flex; flex-direction: column; gap: 8px;">
-            <input type="url" id="receipt-url-input" required placeholder="https://storage.alphazee.pk/receipts/proof.png" class="form-input" style="font-size: 0.8125rem;" />
+            <label>Payment proof (PNG or JPEG, up to 8 MiB)<input type="file" id="receipt-file-input" required accept="image/png,image/jpeg" class="form-input" /></label>
             <input type="text" id="receipt-ref-input" placeholder="Bank Transaction Reference / ID (Optional)" class="form-input" style="font-size: 0.8125rem;" />
             <button type="submit" id="btn-upload-receipt" class="btn btn-primary" style="align-self: flex-start; padding: 8px 16px; font-size: 0.8125rem;">
               Submit Receipt Proof
@@ -724,7 +724,8 @@ export function createCheckoutView(onClose) {
 
       receiptForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const imageUrl = modal.querySelector('#receipt-url-input').value.trim();
+        const file = modal.querySelector('#receipt-file-input').files[0];
+        if (!file) return;
         const ref = modal.querySelector('#receipt-ref-input').value.trim() || null;
 
         receiptBtn.disabled = true;
@@ -732,10 +733,7 @@ export function createCheckoutView(onClose) {
         statusMsg.style.display = 'none';
 
         try {
-          await uploadReceipt(order.order_number, {
-            receipt_image_url: imageUrl,
-            bank_reference: ref,
-          });
+          await uploadReceiptFile(order.order_number, file, ref);
           statusMsg.style.color = '#15803D';
           statusMsg.textContent = 'Receipt uploaded successfully! Owner will verify funds before dispatch.';
           statusMsg.style.display = 'block';
@@ -777,7 +775,8 @@ export function createCheckoutView(onClose) {
         const order = await recoverPendingOrder();
         if (modal.hidden || !order) return;
         const currentItems = cart.getState().items.map(i => [i.variant_id, i.quantity]).sort();
-        const submittedItems = pending.payload.items.map(i => [i.variant_id, i.quantity]).sort();
+        const originalLines = (order.lines || []).filter(i => i.fulfillment_kind !== 'replacement');
+        const submittedItems = (pending.payload?.items || originalLines).map(i => [i.variant_id, i.quantity]).sort();
         if (JSON.stringify(currentItems) === JSON.stringify(submittedItems)) cart.clear();
         appliedCoupon = null;
         renderOrderConfirmation(order);

@@ -665,7 +665,7 @@ def get_order_economics_list(
     offset: int = 0,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Return detailed per-order financial economics with line item cost attribution."""
-    query = select(Order).order_by(Order.placed_at.desc())
+    query = select(Order).order_by(Order.placed_at.desc(), Order.id.desc())
     if order_id:
         query = query.where(Order.id == order_id)
     if status:
@@ -818,16 +818,25 @@ def get_order_economics_list(
     return result, total_count
 
 
+class ReportExportTooLarge(ValueError):
+    """The requested CSV needs a narrower filter."""
+
+
+MAX_INLINE_ORDER_EXPORT_ROWS = 5_000
+
+
 def export_order_economics_csv(
     db: Session, start_date: Optional[date] = None, end_date: Optional[date] = None,
     status: Optional[str] = None, search: Optional[str] = None, order_id: Optional[str] = None,
 ) -> str:
-    """Export every matching row, with the same filters as the owner table."""
+    """Export matching rows within a bounded request size."""
     orders = []
     offset = 0
     while True:
         page, count = get_order_economics_list(db, start_date=start_date, end_date=end_date,
             status=status, search=search, order_id=order_id, limit=500, offset=offset)
+        if count > MAX_INLINE_ORDER_EXPORT_ROWS or len(orders) + len(page) > MAX_INLINE_ORDER_EXPORT_ROWS:
+            raise ReportExportTooLarge('Narrow the order export dates or filters to 5,000 orders or fewer.')
         orders.extend(page)
         offset += len(page)
         if not page or offset >= count:

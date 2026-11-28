@@ -84,7 +84,9 @@ def verify(config, reference, write_proof=False):
             run(['az', 'storage', 'blob', 'download', *base, '--name', prefix + '/' + name, '--file', directory / name, '--output', 'none'])
         download('receipt.json')  # Completion receipt must exist before either data file is trusted.
         receipt = read_json(directory / 'receipt.json')
-        if receipt.get('reference') != reference or receipt.get('database_and_media_quiesced') is not True:
+        consistent = (receipt.get('database_and_media_quiesced') is True
+                      or receipt.get('database_snapshot_and_media_lock') is True)
+        if receipt.get('reference') != reference or not consistent:
             raise DeploymentError('Completion receipt does not attest to a matched quiesced backup')
         # Use a bounded scratch DB to avoid filling the live database disk or exhausting VM RAM.
         if not isinstance(receipt.get('database_bytes'), int) or not 0 < receipt['database_bytes'] <= 128 * 1024**2:
