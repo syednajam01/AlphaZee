@@ -192,10 +192,10 @@ def approve_return_request(
                 func.coalesce(func.sum(func.coalesce(OrderReturn.quantity, line.quantity)), 0),
                 func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0),
             ).where(
-                    OrderReturn.order_line_id == line.id,
-                    OrderReturn.return_type == 'refund_bank_transfer',
-                    OrderReturn.status.not_in(('requested', 'rejected')),
-                )).one()
+                OrderReturn.order_line_id == line.id,
+                OrderReturn.return_type == 'refund_bank_transfer',
+                OrderReturn.status.not_in(('requested', 'rejected')),
+            )).one()
             quantity = return_obj.quantity or line.quantity
             net = _net_merchandise_value(order, line)
             # Assign rounding in approval order, which the parent lock serializes.
@@ -209,6 +209,7 @@ def approve_return_request(
         )) or 0
         if proposed + already_approved > order.total_minor:
             raise ValueError('Approved refunds cannot exceed the original order total.')
+        refund_amount_minor = proposed
 
     if refund_amount_minor is not None:
         if refund_amount_minor < 0:
@@ -326,7 +327,11 @@ def reject_return_request(
     return_id: uuid.UUID,
 ) -> OrderReturn:
     """Reject a return request."""
-    return_obj = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id)
+    order_id = db.scalar(select(OrderReturn.order_id).where(OrderReturn.id == return_id))
+    if order_id is None:
+        raise ValueError(f"Return request {return_id} not found.")
+    db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
+    return_obj = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id, OrderReturn.order_id == order_id)
                            .with_for_update().execution_options(populate_existing=True))
     if return_obj is None:
         raise ValueError(f"Return request {return_id} not found.")
