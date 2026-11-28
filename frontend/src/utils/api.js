@@ -94,6 +94,12 @@ export class ApiError extends Error {
   }
 }
 
+function uploadTimeoutMessage(status) {
+  if (status === 408 || status === 504) {
+    return 'Upload timed out. Check whether the file was saved before retrying.';
+  }
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
   const headers = {
@@ -134,7 +140,9 @@ async function request(endpoint, options = {}) {
         // Response was not JSON
       }
       const detail = errorData?.detail;
-      const message = typeof detail === 'string' ? detail : detail?.message || `API request failed: ${res.status} ${res.statusText}`;
+      const uploadMessage = options.body instanceof FormData ? uploadTimeoutMessage(res.status) : undefined;
+      const message = typeof detail === 'string' ? detail
+        : detail?.message || uploadMessage || `API request failed: ${res.status} ${res.statusText}`;
       throw new ApiError(message, res.status, errorData);
     }
 
@@ -297,7 +305,9 @@ export function uploadOwnerMedia(file, { signal, onProgress } = {}) {
         else {
           if (xhr.status === 401) forgetOwnerSession();
           const detail = data?.detail;
-          reject(new ApiError(typeof detail === 'string' ? detail : detail?.message || 'Upload could not be accepted', xhr.status, data));
+          const message = typeof detail === 'string' ? detail
+            : detail?.message || uploadTimeoutMessage(xhr.status) || 'Upload could not be accepted';
+          reject(new ApiError(message, xhr.status, data));
         }
       };
       xhr.onerror = () => { finish(); reject(new ApiError('Upload connection failed. Check the library before retrying.', 0)); };

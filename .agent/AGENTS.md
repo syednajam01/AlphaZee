@@ -76,4 +76,6 @@ Context: `.context/summary.md`, `owner_catalog_phase_status.json`, and M3/M7/M8 
 
 Backend hardening is tracked in `docs/backend-hardening-progress.md`. The `audit/backend-hardening` branch has isolated test evidence and open production-equivalent staging checks. The Azure resource group named `alphazee-staging` contains the live application host.
 
+The hardening candidate requires separate private `MIGRATION_DATABASE_URL` and `RUNTIME_DATABASE_URL` values before deployment. See the [production Docker runbook](../.context/docker_deployment_runbook.md#production-on-a-docker-host) for role adoption and restore.
+
 Production Compose uses credential-free media decoders. For rolling releases, online backups, and recovery, see `.context/cicd_runbook.md`.

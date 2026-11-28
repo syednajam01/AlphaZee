@@ -144,7 +144,7 @@ def verify_upload_contention(lab, seed, owner, writes):
         for key, value in {'Origin': ORIGIN, 'Content-Length': str(2 * 1024**2), **form, **auth}.items():
             connection.putheader(key, value)
         connection.endheaders(upload + b'x' * 128 * 1024)
-        return connection
+        return connection, monotonic()
 
     def expect_rejection(path, body, auth, code):
         try:
@@ -161,21 +161,30 @@ def verify_upload_contention(lab, seed, owner, writes):
         return json.loads(lab.request(proof, complete, form | customer, timeout=30)[0])['receipts'][0]
 
     def assert_expired(connections):
-        for connection in connections:
+        outcomes = []
+        for connection, started in connections:
             try:
+                connection.sock.settimeout(max(1, 28 - (monotonic() - started)))
                 response = connection.getresponse()
             except (RemoteDisconnected, ConnectionResetError):
                 # An HTTP/1 connection can close while the sender still owes body bytes.
-                continue
-            with response:
-                assert response.status == 408, response.status
+                outcomes.append('connection closed')
+            else:
+                with response:
+                    # The edge can return its own gateway timeout when the
+                    # request is still incomplete at the ingress deadline.
+                    assert response.status in (408, 504), response.status
+                    outcomes.append(str(response.status))
+            assert monotonic() - started < 30, 'Incomplete request exceeded the ingress fixture deadline'
+        print('PASS: stalled uploads ended within the ingress deadline (' + ', '.join(outcomes) + ')')
 
     with ExitStack() as stack:
         catalog_uploads = [stalled(stack, catalog, owner) for _ in range(2)]
         sleep(0.2)
         expect_rejection(catalog, complete, owner | form, 503)
         start = monotonic()
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            expired = pool.submit(assert_expired, catalog_uploads)
             payment = [pool.submit(proof_upload) for _ in range(2)]
             commerce = pool.submit(writes)
             export = pool.submit(lab.request, '/api/v1/admin/reports/orders/exports', {}, owner)
@@ -184,8 +193,8 @@ def verify_upload_contention(lab, seed, owner, writes):
             first, second = (result.result(timeout=30) for result in payment)
             assert first['id'] == second['id']
             job = json.loads(export.result(timeout=8)[0])['id']
-        elapsed = monotonic() - start
-        assert_expired(catalog_uploads)
+            elapsed = monotonic() - start
+            expired.result(timeout=30)
     print(f'PASS: checkout/refund completed in {commerce_elapsed:.3f}s with stalled catalog uploads; '
           f'checkout, refund, duplicate proof and export enqueue finished in {elapsed:.3f}s')
 
@@ -194,14 +203,15 @@ def verify_upload_contention(lab, seed, owner, writes):
         sleep(0.2)
         expect_rejection(proof, complete, form | customer, 503)
         start = monotonic()
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            expired = pool.submit(assert_expired, receipts)
             media = pool.submit(lab.request, catalog, complete, owner | form, timeout=45)
             commerce = pool.submit(writes)
             assert commerce.result(timeout=8) == expected
             commerce_elapsed = monotonic() - start
             assert json.loads(media.result(timeout=45)[0])['state'] == 'ready'
             media_elapsed = monotonic() - start
-        assert_expired(receipts)
+            expired.result(timeout=30)
     print(f'PASS: checkout/refund replay completed in {commerce_elapsed:.3f}s with stalled receipt uploads; '
           f'catalog publish finished in {media_elapsed:.3f}s')
 
@@ -266,6 +276,7 @@ def main():
         environment.write_text('POSTGRES_USER=roll\nPOSTGRES_DB=roll_app\n'
             'POSTGRES_PASSWORD=sample-roll-db-owner-password\n'
             'DATABASE_URL=postgresql://roll:sample-roll-db-owner-password@db:5432/roll_app\n'
+            'MIGRATION_DATABASE_URL=postgresql://roll_migrate:sample-roll-migration-password@db:5432/roll_app\n'
             'RUNTIME_DATABASE_URL=postgresql://roll_runtime:sample-roll-runtime-password@db:5432/roll_app\n'
             'SITE_DOMAIN=ci.alphazee.tech\nPRODUCTION_CHECKOUT_ENABLED=true\n', encoding='utf-8')
         ports = directory / 'ports.yml'

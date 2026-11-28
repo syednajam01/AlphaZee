@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from typing import Generator
 
-from sqlalchemy import create_engine, text
+from psycopg2 import OperationalError
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
+from app.runtime_database_role import runtime_role_is_restricted
 
 # ── Engine ────────────────────────────────────────────────────────────────────
 # pool_pre_ping=True revalidates connections before use, avoiding stale
 # connection errors after a database restart or idle timeout.
 def new_db_engine(*, pool_size: int, max_overflow: int):
-    return create_engine(
+    database_engine = create_engine(
         settings.database_url,
         pool_size=pool_size,
         max_overflow=max_overflow,
@@ -25,6 +27,22 @@ def new_db_engine(*, pool_size: int, max_overflow: int):
         echo=settings.debug,       # logs SQL in development; silent in production
         hide_parameters=True,      # credentials/session hashes must never enter SQL logs
     )
+    if settings.is_production:
+        event.listen(database_engine, 'connect', require_production_runtime_role)
+    return database_engine
+
+
+def require_production_runtime_role(connection, _record):
+    try:
+        with connection.cursor() as cursor:
+            allowed = runtime_role_is_restricted(cursor)
+        connection.rollback()
+    except Exception:
+        connection.close()
+        raise
+    if not allowed:
+        connection.close()
+        raise OperationalError('Production database access requires the restricted runtime login.')
 
 
 engine = new_db_engine(pool_size=settings.database_pool_size, max_overflow=settings.database_pool_overflow)

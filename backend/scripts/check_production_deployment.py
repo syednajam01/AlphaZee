@@ -1,24 +1,34 @@
 """Fail closed before a production migration starts with example settings."""
 import os
+import re
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 
-def validate_runtime_url(database, runtime_url):
+def validate_service_url(database, name, value):
     try:
-        runtime = make_url(runtime_url)
+        service = make_url(value)
     except (ValueError, ArgumentError):
-        raise SystemExit('Use a valid RUNTIME_DATABASE_URL for the API role.') from None
-    if (runtime.drivername != database.drivername or runtime.host != database.host
-            or runtime.port != database.port or runtime.database != database.database or runtime.query
-            or not runtime.username or runtime.username in {database.username, 'postgres', 'public'}
-            or runtime.username.startswith('pg_') or not runtime.password or len(runtime.password) < 24
-            or runtime.password == database.password
-            or any(marker in runtime.password.upper() for marker in ('REPLACE', 'CHANGEME'))):
-        raise SystemExit('The API runtime role must use separate strong credentials for the same PostgreSQL database.')
-    return runtime
+        raise SystemExit(f'Set a valid {name}.') from None
+    if (service.drivername != database.drivername or service.host != database.host
+            or service.port != database.port or service.database != database.database or service.query
+            or not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', service.username or '')
+            or service.username in {database.username, 'postgres', 'public', 'none', 'current_user', 'session_user'}
+            or service.username.startswith('pg_') or not service.password or len(service.password) < 24
+            or service.password == database.password
+            or any(marker in service.password.upper() for marker in ('REPLACE', 'CHANGEME'))):
+        raise SystemExit(f'{name} must use a distinct login and strong password for the same PostgreSQL database.')
+    return service
+
+
+def validate_database_roles(database):
+    migration = validate_service_url(database, 'MIGRATION_DATABASE_URL', os.environ.get('MIGRATION_DATABASE_URL', ''))
+    runtime = validate_service_url(database, 'RUNTIME_DATABASE_URL', os.environ.get('RUNTIME_DATABASE_URL', ''))
+    if migration.username == runtime.username or migration.password == runtime.password:
+        raise SystemExit('The migration and runtime logins must have different usernames and passwords.')
+    return migration, runtime
 
 
 def main() -> None:
@@ -61,8 +71,7 @@ def main() -> None:
             database.password != os.environ.get('POSTGRES_PASSWORD')):
         raise SystemExit('DATABASE_URL credentials must match the PostgreSQL service configuration.')
 
-    if runtime_url := os.environ.get('RUNTIME_DATABASE_URL'):
-        validate_runtime_url(database, runtime_url)
+    validate_database_roles(database)
 
     print('Production deployment configuration passed preflight.')
 

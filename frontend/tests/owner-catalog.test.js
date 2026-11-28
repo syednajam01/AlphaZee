@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMockElement } from './helpers/dom.js';
 import { collectVariant, mountCatalogSection } from '../src/components/admin/CatalogWorkspace.js';
-import { fetchOwnerSession, uploadCatalogMedia, uploadOwnerMedia } from '../src/utils/api.js';
+import { fetchOwnerSession, uploadCatalogMedia, uploadOwnerMedia, uploadReceiptFile } from '../src/utils/api.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 30));
 function install() {
@@ -116,6 +116,17 @@ test('upload progress represents transport and resolves only on server acceptanc
   assert.equal((await promise).id, 'sample-media');
   const canceled = uploadOwnerMedia(new Blob(['SAMPLE']), { onProgress() {}, signal: controller.signal });
   controller.abort(); await assert.rejects(canceled, { name: 'AbortError' });
+
+  const timedOut = uploadOwnerMedia(new Blob(['SAMPLE']), { onProgress() {} });
+  xhr.status = 504; xhr.responseText = ''; xhr.onload();
+  await assert.rejects(timedOut, { status: 504, message: /Upload timed out/ });
+});
+
+test('payment receipt shows an upload timeout when the gateway returns an empty response', async () => {
+  globalThis.fetch = async () => new Response(null, { status: 504 });
+  await assert.rejects(uploadReceiptFile('SAMPLE-ORDER', new Blob(['SAMPLE'])), {
+    status: 504, message: /Upload timed out/,
+  });
 });
 
 test('direct upload resumes the same session and sends only missing blocks to Azure', async () => {
