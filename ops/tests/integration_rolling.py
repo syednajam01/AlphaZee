@@ -1,6 +1,7 @@
 """Rehearse health-gated releases and rollback on an isolated Compose network."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.client import RemoteDisconnected
 from http.cookies import SimpleCookie
 import json
 from pathlib import Path
@@ -113,9 +114,17 @@ class Lab(Deployer):
 
 def observe(lab, stop):
     replies = []
+    closed_connections = 0
     while not stop.wait(0.08):
-        replies.append(json.loads(lab.request('/api/v1/release')[0])['sha'])
-    return replies
+        try:
+            response, _ = lab.request('/api/v1/release')
+        except RemoteDisconnected:
+            # A connection accepted during ingress reload may close before any response.
+            # Every replay must succeed and status-code failures remain test failures.
+            closed_connections += 1
+            response, _ = lab.request('/api/v1/release')
+        replies.append(json.loads(response)['sha'])
+    return replies, closed_connections
 
 
 def build_ci_fixtures():
@@ -229,8 +238,11 @@ def main():
                     assert lab.edge() == edge
                 finally:
                     stop.set()
-                replies = [item for probe in probes for item in probe.result()]
+                samples = [probe.result() for probe in probes]
+            replies = [item for result, _ in samples for item in result]
+            closed_connections = sum(closed for _, closed in samples)
             assert set(replies) == {FIRST, SECOND}
+            assert closed_connections <= 3 * len(probes), f'Unexpected number of closed connections: {closed_connections}'
             counts = lab.live('exec', '-T', 'api', 'python', '-c',
                 'from sqlalchemy import func, select; from app.database import SessionLocal; '
                 'from app.models.orders import Order; from app.models.finance import RefundExecution; '
@@ -243,7 +255,8 @@ def main():
             lab.find_ingress(first)
             assert lab.edge() != edge
             assert lab.request('/assets/sample-new.txt')[0] == b'candidate'
-            print(f'PASS: {len(replies)} concurrent ingress probes, release, interrupted rollback and retry-safe checkout/refund')
+            print(f'PASS: {len(replies)} concurrent ingress probes with {closed_connections} transport retries, '
+                  'release, interrupted rollback, edge replacement and retry-safe checkout/refund')
         finally:
             try:
                 if candidate:

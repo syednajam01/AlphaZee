@@ -601,7 +601,8 @@ class Deployer:
         previous_route = run(['docker', 'exec', edge, 'sh', '-ec',
                               'file=/config/alphazee-edge.Caddyfile; '
                               'if ! test -s "$file"; then file=/etc/caddy/Caddyfile; fi; cat "$file"'])
-        atomic_json(self.rolling_state, dict(ledger, pending=target, previous_route=previous_route))
+        pending = dict(ledger, pending=target, previous_route=previous_route, switch_started=False)
+        atomic_json(self.rolling_state, pending)
         if stage:
             self.stage_assets(target)
         self.start_slot(target)
@@ -611,6 +612,8 @@ class Deployer:
             reply = json.loads(reach)
             if not isinstance(reply, dict) or reply.get('sha') != target['sha']:
                 raise DeploymentError('Caddy cannot reach the intended API revision')
+        pending['switch_started'] = True
+        atomic_json(self.rolling_state, pending)
         self.set_edge_route(edge, target, current)
         self.smoke(target)
         promoted = dict(target, sequence=max(current['sequence'], target['sequence']))
@@ -629,12 +632,14 @@ class Deployer:
         ledger = read_json(self.rolling_state)
         if target := ledger.get('pending'):
             current = ledger['current']
-            self.start_slot(current)
-            self.load_edge(self.edge(), ledger['previous_route'])
+            if ledger.get('switch_started', True):
+                self.start_slot(current)
+                self.load_edge(self.edge(), ledger['previous_route'])
             self.smoke(current)
             self.stop_slot(target)
             del ledger['pending']
             del ledger['previous_route']
+            ledger.pop('switch_started', None)
             atomic_json(self.rolling_state, ledger)
         return ledger
 
