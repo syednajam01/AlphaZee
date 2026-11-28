@@ -1,12 +1,14 @@
 """Order-scoped credentials and HttpOnly sessions; phone numbers confer no access."""
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import re
 import secrets
 import uuid
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import case, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -39,10 +41,10 @@ def _cookie(response: Response, token: str) -> None:
 
 
 def issue_access(db: Session, order: Order, *, issued_by_user_id: uuid.UUID | None = None,
-                 note: str | None = None) -> tuple[str, str]:
-    """Return a one-time visible code and opaque session token, never the stored hashes."""
+                 note: str | None = None, credentials: tuple[str, str] | None = None) -> tuple[str, str]:
+    """Persist order access hashes and return the corresponding credentials."""
     now = _now()
-    code, token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    code, token = credentials or (secrets.token_urlsafe(32), secrets.token_urlsafe(32))
     grant = OrderAccessGrant(order_id=order.id, code_hash=_hash(code), created_at=now,
         expires_at=now + timedelta(days=180), issued_by_user_id=issued_by_user_id,
         issue_note=note)
@@ -54,16 +56,25 @@ def issue_access(db: Session, order: Order, *, issued_by_user_id: uuid.UUID | No
     return code, token
 
 
-def issue_checkout_access(db: Session, order: Order) -> tuple[str, str]:
+def issue_checkout_access(db: Session, order: Order, checkout_token: str) -> tuple[str, str]:
     db.scalar(select(Order.id).where(Order.id == order.id).with_for_update())
-    revoked, checkout_grants = db.execute(select(
-        func.count().filter(OrderAccessGrant.revoked_at.is_not(None)),
-        func.count().filter(OrderAccessGrant.issued_by_user_id.is_(None)),
-    ).where(OrderAccessGrant.order_id == order.id)).one()
-    if (revoked or checkout_grants >= 10
-            or order.placed_at + timedelta(seconds=COOKIE_MAX_AGE) <= _now()):
+    revoked = db.scalar(select(OrderAccessGrant.id).where(
+        OrderAccessGrant.order_id == order.id, OrderAccessGrant.revoked_at.is_not(None)).limit(1))
+    if revoked or order.placed_at + timedelta(seconds=COOKIE_MAX_AGE) <= _now():
         raise HTTPException(403, 'Checkout recovery is unavailable for this order. Contact AlphaZee for order access.')
-    return issue_access(db, order)
+    # Use the opaque server-minted cookie as key. The database only stores its
+    # hash, so neither the access code nor the session can be derived from it.
+    code, token = (
+        urlsafe_b64encode(hmac.digest(checkout_token.encode('ascii'),
+                                    f'alphazee:checkout:{purpose}:v1:{order.id}'.encode('ascii'),
+                                    'sha256')).rstrip(b'=').decode('ascii')
+        for purpose in ('code', 'session')
+    )
+    grant = db.scalar(select(OrderAccessGrant.id).where(OrderAccessGrant.code_hash == _hash(code),
+                                                       OrderAccessGrant.order_id == order.id))
+    if grant is None:
+        return issue_access(db, order, credentials=(code, token))
+    return code, token
 
 
 def set_order_session_cookie(response: Response, token: str) -> None:

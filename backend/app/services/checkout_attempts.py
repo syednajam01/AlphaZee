@@ -41,7 +41,7 @@ def require_checkout_session(request: Request) -> str:
     token = request.cookies.get(checkout_cookie_name(), '')
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         raise HTTPException(428, 'Start a checkout session before placing an order.')
-    return checkout_session_hash(token)
+    return token
 
 
 def fingerprint_order(data) -> str:

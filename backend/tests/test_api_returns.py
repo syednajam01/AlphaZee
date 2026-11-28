@@ -5,11 +5,15 @@ test_api_returns.py — Integration and API tests for customer returns, size exc
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
+from app.models.finance import RefundExecution
 from app.models.inventory import InventoryBalance, StockEvent, SupplierVariant
 from app.models.orders import Order, OrderLine
 from app.models.suppliers import Supplier
@@ -83,6 +87,71 @@ def setup_order_with_stock(db_session: Session):
         "supplier_variant_m": sv_m,
         "balance_m": bal_m,
     }
+
+
+def test_parallel_refunds_on_different_returns_respect_original_order_total(test_engine):
+    suffix = uuid.uuid4().hex
+    collection_id = f'refund-race-{suffix}'
+    product_id = f'refund-race-product-{suffix}'
+    with Session(test_engine) as db:
+        db.add(Collection(id=collection_id, name='SAMPLE Refund Race', slug=collection_id, is_active=False))
+        db.flush()
+        db.add(Product(id=product_id, title='SAMPLE Refund Race', slug=product_id, collection_id=collection_id))
+        db.flush()
+        variant = Variant(product_id=product_id, sku=f'SAMPLE-{suffix}', price_minor=300000)
+        order = Order(order_number=f'AZ-REFUND-{suffix[:12]}', customer_name='SAMPLE Refund Race',
+                      customer_phone='03001112222', shipping_address_line1='SAMPLE Street',
+                      shipping_city='Lahore', shipping_province='Punjab', payment_method='cod',
+                      payment_status='verified', order_status='delivered', subtotal_minor=600000,
+                      total_minor=400000, discount_amount_minor=200000)
+        db.add_all([variant, order])
+        db.flush()
+        order_id = order.id
+        line = OrderLine(order_id=order_id, variant_id=variant.id, product_title_snapshot='SAMPLE Refund Race',
+                         variant_sku_snapshot=variant.sku, quantity=2, unit_price_minor=300000,
+                         line_total_minor=600000)
+        db.add(line)
+        db.flush()
+        returns = [create_return_request(db, order_id=order_id, order_line_id=line.id,
+                                        quantity=1, return_type='refund_bank_transfer',
+                                        reason='damaged_defective') for _ in range(2)]
+        for entry in returns:
+            # Legacy or imported data may have approved more than the customer paid.
+            entry.status = 'completed'
+            entry.refund_amount_minor = 300000
+        returns_ids = [entry.id for entry in returns]
+        db.commit()
+
+    start = Barrier(2)
+
+    def pay(return_id):
+        with Session(test_engine) as db:
+            start.wait(timeout=10)
+            try:
+                record_refund_execution(db, return_id=return_id, amount_minor=300000,
+                                        reference=f'SAMPLE-{return_id}', channel='bank_transfer')
+                db.commit()
+                return 'recorded'
+            except FinanceError as error:
+                assert 'original order total' in str(error)
+                return 'rejected'
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(pay, return_id) for return_id in returns_ids]
+            assert sorted(future.result(timeout=20) for future in pending) == ['recorded', 'rejected']
+        with Session(test_engine) as db:
+            amounts = db.scalars(select(RefundExecution.amount_minor)
+                                 .where(RefundExecution.return_id.in_(returns_ids))).all()
+            assert amounts == [300000]
+    finally:
+        with Session(test_engine) as db:
+            db.execute(delete(RefundExecution).where(RefundExecution.return_id.in_(returns_ids)))
+            db.execute(delete(Order).where(Order.id == order_id))
+            db.execute(delete(Variant).where(Variant.product_id == product_id))
+            db.execute(delete(Product).where(Product.id == product_id))
+            db.execute(delete(Collection).where(Collection.id == collection_id))
+            db.commit()
 
 
 def test_return_lifecycle_and_restock(db_session: Session, setup_order_with_stock):
@@ -162,6 +231,26 @@ def test_discounted_order_refunds_respect_total_across_returns(db_session, setup
                                 reference='SAMPLE-DISCOUNT-EXCESS', channel='bank_transfer')
     record_refund_execution(db_session, return_id=returns[1].id, amount_minor=100000,
                             reference='SAMPLE-DISCOUNT-REMAINDER', channel='bank_transfer')
+
+
+def test_split_refunds_allocate_every_paisa_when_approved_in_reverse_order(db_session, setup_order_with_stock):
+    order = setup_order_with_stock['order']
+    line = setup_order_with_stock['line']
+    order.discount_amount_minor = 200001
+    order.total_minor = order.subtotal_minor - order.discount_amount_minor
+    db_session.flush()
+
+    first, second = [create_return_request(
+        db_session, order_id=order.id, order_line_id=line.id, quantity=1,
+        return_type='refund_bank_transfer', reason='damaged_defective',
+    ) for _ in range(2)]
+    assert approve_return_request(db_session, return_id=second.id).refund_amount_minor == 199999
+    assert approve_return_request(db_session, return_id=first.id).refund_amount_minor == 200000
+    reject_return_request(db_session, return_id=second.id)
+    replacement = create_return_request(db_session, order_id=order.id, order_line_id=line.id,
+                                        quantity=1, return_type='refund_bank_transfer',
+                                        reason='damaged_defective')
+    assert approve_return_request(db_session, return_id=replacement.id).refund_amount_minor == 199999
 
 
 def test_returns_api_endpoints(admin_client: TestClient, db_session: Session, setup_order_with_stock):

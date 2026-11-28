@@ -185,7 +185,23 @@ def approve_return_request(
         raise ValueError('Replacement charge applies only to exchanges.')
 
     if return_obj.return_type == 'refund_bank_transfer':
-        proposed = return_obj.refund_amount_minor if refund_amount_minor is None else refund_amount_minor
+        proposed = refund_amount_minor
+        if proposed is None:
+            line = db.get(OrderLine, return_obj.order_line_id)
+            approved_quantity, approved_value = db.execute(select(
+                func.coalesce(func.sum(func.coalesce(OrderReturn.quantity, line.quantity)), 0),
+                func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0),
+            ).where(
+                    OrderReturn.order_line_id == line.id,
+                    OrderReturn.return_type == 'refund_bank_transfer',
+                    OrderReturn.status.not_in(('requested', 'rejected')),
+                )).one()
+            quantity = return_obj.quantity or line.quantity
+            net = _net_merchandise_value(order, line)
+            # Assign rounding in approval order, which the parent lock serializes.
+            proportional = (net * (approved_quantity + quantity) // line.quantity
+                            - net * approved_quantity // line.quantity)
+            proposed = min(proportional, max(0, net - approved_value))
         already_approved = db.scalar(select(func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0)).where(
             OrderReturn.order_id == order_id,
             OrderReturn.return_type == 'refund_bank_transfer',

@@ -51,16 +51,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check whether backend changes exist
         id: filter
+        env:
+          PUSH_BASE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "run_backend=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          DIFF_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "backend/")
-          echo "Changed files in commit:"
+          BASE=${PUSH_BASE:-HEAD~1}
+          DIFF_FILES=$(git diff --name-only "$BASE" HEAD -- 2>/dev/null || echo "backend/")
+          echo "Changed files in this run:"
           echo "$DIFF_FILES"
           if echo "$DIFF_FILES" | grep -qE '^(backend/|ops/|\.github/|compose|docker-compose|Dockerfile)'; then
             echo "run_backend=true" >> "$GITHUB_OUTPUT"
@@ -82,6 +85,12 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
       - if: steps.filter.outputs.run_backend == 'true'
         run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Check runtime Python dependencies for known advisories
+        if: steps.filter.outputs.run_backend == 'true'
+        run: |
+          python -m venv "$RUNNER_TEMP/dependency-audit"
+          "$RUNNER_TEMP/dependency-audit/bin/python" -m pip install pip-audit==2.10.1
+          "$RUNNER_TEMP/dependency-audit/bin/python" -m pip_audit --strict -r backend/requirements.txt
       - if: steps.filter.outputs.run_backend == 'true'
         run: python backend/scripts/run_isolated_verification.py
       - if: steps.filter.outputs.run_backend == 'true'

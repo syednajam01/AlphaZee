@@ -73,3 +73,5 @@ Azure: live CI/CD verified at alphazee.tech, migration head `d3f8a1c9e2b4`. See 
 Finance/admin brief: `.context/vendor_finance_admin_implementation_guide.md` (VF0–VF8); latest stock-portal refinement: `.context/vendor_stock_portal_implementation_guide.md`. Optional vendor linking requires AlphaZee-managed inventory support. AlphaZee bears RTO/return costs; payable triggers/credits remain undecided. Preserve ongoing VF work. Reviews: `.context/vendor_stock_and_money_review.md`, `.context/production_readiness_summary.md`.
 
 Context: `.context/summary.md`, `owner_catalog_phase_status.json`, and M3/M7/M8 runbooks. Older `docs/` proposals may be superseded. Update this guide and relevant `.context/` records after meaningful work.
+
+Backend hardening is tracked in `docs/backend-hardening-progress.md`. The `audit/backend-hardening` branch has isolated test evidence and open production-equivalent staging checks. The Azure resource group named `alphazee-staging` contains the live application host.

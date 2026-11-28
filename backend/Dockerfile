@@ -8,7 +8,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN python -m pip install --upgrade pip==26.3 \
+    && python -m pip install -r requirements.txt \
     && useradd --create-home --uid 10001 app \
     && mkdir -p /var/lib/alphazee/catalog-media/staging /var/lib/alphazee/catalog-media/objects \
     && chown -R app:app /var/lib/alphazee/catalog-media

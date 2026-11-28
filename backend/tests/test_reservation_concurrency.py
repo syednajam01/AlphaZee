@@ -21,7 +21,8 @@ import time
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
@@ -344,6 +345,32 @@ def test_simultaneous_same_key_creates_one_order(test_engine):
     assert [kind for kind, _ in outcomes] == ['created', 'created']
     assert outcomes[0][1] == outcomes[1][1]
     assert len(orders) == 1
+
+
+def test_connection_loss_before_checkout_commit_leaves_no_order_or_stock_hold(test_engine):
+    item = _setup_conc_item(test_engine, on_hand=1)
+    dto = CreateOrderDTO(
+        customer_name='SAMPLE Interrupted Buyer', customer_phone='03001234567',
+        shipping_address_line1='SAMPLE Street 1', shipping_city='Lahore',
+        shipping_province='Punjab', payment_method='cod',
+        items=[OrderItemDTO(variant_id=item['variant_id'], quantity=1)],
+        idempotency_key=f'chk_{uuid.uuid4().hex}', checkout_session_hash='a' * 64,
+    )
+    with Session(test_engine) as interrupted:
+        pid = interrupted.scalar(text('SELECT pg_backend_pid()'))
+        place_order(interrupted, dto)
+        with test_engine.connect() as controller:
+            assert controller.scalar(text('SELECT pg_terminate_backend(:pid, 5000)'), {'pid': pid})
+        with pytest.raises(OperationalError):
+            interrupted.commit()
+
+    with Session(test_engine) as retry:
+        assert retry.scalar(select(Order).where(Order.idempotency_key == dto.idempotency_key)) is None
+        assert get_inventory_summary(retry, item['sv_id']).held == 0
+        order_id = place_order(retry, dto).id
+        retry.commit()
+        assert place_order(retry, dto).id == order_id
+        assert get_inventory_summary(retry, item['sv_id']).held == 1
 
 
 def test_simultaneous_duplicate_uses_coupon_once(test_engine):

@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import get_db
 from app.dependencies.checkout import require_checkout_enabled
 from app.dependencies.auth import require_trusted_origin
-from app.services.checkout_attempts import lock_checkout_attempt, mint_checkout_session, require_checkout_session
+from app.services.checkout_attempts import (
+    checkout_session_hash, lock_checkout_attempt, mint_checkout_session, require_checkout_session,
+)
 from app.models.orders import Order, PaymentReceipt
 from app.config import settings
 from app.services.payment_evidence import MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence
@@ -200,7 +202,7 @@ def create_customer_order(
     response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=64,
                                   pattern=r'^[A-Za-z0-9_-]+$'),
-    checkout_session_hash: str = Depends(require_checkout_session),
+    checkout_token: str = Depends(require_checkout_session),
     db: Session = Depends(get_db),
 ) -> OrderCreateResponseSchema:
     if payload.idempotency_key and payload.idempotency_key != idempotency_key:
@@ -224,7 +226,7 @@ def create_customer_order(
         utm_campaign=payload.utm_campaign,
         customer_notes=payload.customer_notes,
         idempotency_key=effective_idemp,
-        checkout_session_hash=checkout_session_hash,
+        checkout_session_hash=checkout_session_hash(checkout_token),
         items=[
             OrderItemDTO(variant_id=item.variant_id, quantity=item.quantity)
             for item in payload.items
@@ -233,7 +235,7 @@ def create_customer_order(
 
     try:
         order = place_order(db, dto)
-        access_code, session_token = issue_checkout_access(db, order)
+        access_code, session_token = issue_checkout_access(db, order, checkout_token)
         db.commit()
         db.refresh(order)
     except CheckoutAttemptConflict as err:
@@ -262,15 +264,15 @@ def recover_checkout(
     response: Response,
     idempotency_key: str = Header(..., alias='Idempotency-Key', min_length=16, max_length=64,
                                   pattern=r'^[A-Za-z0-9_-]+$'),
-    checkout_session_hash: str = Depends(require_checkout_session),
+    checkout_token: str = Depends(require_checkout_session),
     db: Session = Depends(get_db),
 ) -> OrderCreateResponseSchema:
     lock_checkout_attempt(db, idempotency_key)
     order = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key,
-                                        Order.checkout_session_hash == checkout_session_hash))
+                                        Order.checkout_session_hash == checkout_session_hash(checkout_token)))
     if order is None:
         raise HTTPException(404, 'No order has been confirmed for this checkout yet.')
-    access_code, session_token = issue_checkout_access(db, order)
+    access_code, session_token = issue_checkout_access(db, order, checkout_token)
     result = OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
     db.commit()
     set_order_session_cookie(response, session_token)

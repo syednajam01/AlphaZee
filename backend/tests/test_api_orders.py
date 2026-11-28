@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
+from app.models.order_access import OrderAccessGrant, OrderAccessSession
 from app.models.inventory import InventoryBalance, SupplierVariant
 from app.models.suppliers import Supplier
 from app.models.suppliers import UserAccount
@@ -68,6 +69,12 @@ def test_checkout_replay_checks_payload_and_session(client, db_session):
     recovered = client.post('/api/v1/orders/recover', headers=headers)
     assert recovered.status_code == 200
     assert recovered.json()['id'] == first.json()['id']
+    assert recovered.json()['access_code'] == first.json()['access_code']
+    grants = db_session.scalars(select(OrderAccessGrant).where(
+        OrderAccessGrant.order_id == uuid.UUID(first.json()['id']))).all()
+    assert len(grants) == 1
+    assert len(db_session.scalars(select(OrderAccessSession).where(
+        OrderAccessSession.grant_id == grants[0].id)).all()) == 1
     assert client.post('/api/v1/orders', json={**payload, 'customer_name': 'Changed Buyer'},
                        headers=headers).status_code == 409
     client.cookies.clear()
