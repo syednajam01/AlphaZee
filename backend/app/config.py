@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     catalog_media_root: Path = Path(__file__).resolve().parents[2] / '.local' / 'catalog-media'
     media_probe_timeout: int = Field(default=15, ge=1, le=60)
     media_decode_timeout: int = Field(default=30, ge=1, le=120)
+    upload_body_idle_timeout_seconds: int = Field(default=30, ge=1, le=120)
     catalog_upload_account: str = Field(default='', pattern=r'^(?:[a-z0-9]{3,24})?$')
     catalog_upload_container: str = 'catalog-originals'
     catalog_upload_photo_limit: int = Field(default=300 * 1024**2, ge=1, le=5 * 1024**3)

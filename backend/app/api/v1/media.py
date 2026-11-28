@@ -1,14 +1,11 @@
 """Authenticated uploads/associations and controlled public immutable bytes."""
-import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException
-from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,7 +28,6 @@ from app.api.v1.owner_catalog import persist
 
 router = APIRouter(prefix='/admin/media', tags=['Owner media'], dependencies=[Depends(require_owner_session)])
 public_router = APIRouter(tags=['Public catalog media'])
-upload_slots = asyncio.Semaphore(2)
 
 UploadId = Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]
 
@@ -135,48 +131,22 @@ def complete_upload(upload_id: UploadId, principal: OwnerPrincipal = Depends(req
     return upload_status(row, db)
 
 
-class LimitedUploadMiddleware:
-    """Bound multipart bytes before parser spooling, including chunked requests."""
-    def __init__(self, app): self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'].rstrip('/') != '/api/v1/admin/media':
-            return await self.app(scope, receive, send)
-        headers = dict(scope.get('headers', []))
-        try: length = int(headers.get(b'content-length', b'0'))
-        except ValueError: length = storage.BODY_LIMIT + 1
-        if length < 0 or length > storage.BODY_LIMIT:
-            return await JSONResponse({'detail': {'code': 'media_too_large', 'message': f'Upload request exceeds {storage.BODY_LIMIT // (1024 * 1024)} MiB'}}, status_code=413)(scope, receive, send)
-        size = 0
-        async def bounded_receive():
-            nonlocal size
-            message = await receive()
-            size += len(message.get('body', b''))
-            if size > storage.BODY_LIMIT: raise MultiPartException('media_body_limit')
-            return message
-        await self.app(scope, bounded_receive, send)
-
-
 @router.post('', status_code=201, max_body_size=storage.BODY_LIMIT)
 async def upload(request: Request, token: str = Depends(require_session_token), db: Session = Depends(get_db)):
     # Router authentication already checked the owner. Do not keep that session
     # locked while the client streams the file or waits for a processing slot.
     await run_in_threadpool(db.rollback)
-    async with upload_slots:
-        try:
-            async with request.form(max_files=1, max_fields=0) as form:
-                file = form.get('file')
-                if len(form) != 1 or not isinstance(file, UploadFile):
-                    raise HTTPException(422, 'Choose exactly one file using the file form field')
-                def authorize_publication():
-                    return require_owner_session(request, token, db)
+    try:
+        async with request.form(max_files=1, max_fields=0) as form:
+            file = form.get('file')
+            if len(form) != 1 or not isinstance(file, UploadFile):
+                raise HTTPException(422, 'Choose exactly one file using the file form field')
+            def authorize_publication():
+                return require_owner_session(request, token, db)
 
-                return await run_in_threadpool(service.ingest, db, file, authorize_publication=authorize_publication)
-        except CatalogError as error:
-            raise HTTPException(error.status, error.detail) from None
-        except StarletteHTTPException as error:
-            if error.detail == 'media_body_limit': raise HTTPException(413, f'Upload exceeds {storage.BODY_LIMIT // (1024 * 1024)} MiB') from None
-            raise
+            return await run_in_threadpool(service.ingest, db, file, authorize_publication=authorize_publication)
+    except CatalogError as error:
+        raise HTTPException(error.status, error.detail) from None
 
 
 @router.get('')

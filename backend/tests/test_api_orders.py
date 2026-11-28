@@ -322,6 +322,19 @@ def test_post_order_invalid_phone_returns_422(client, db_session):
     assert res.status_code == 422
 
 
+def test_receipt_upload_checks_access_before_parsing_multipart(client, monkeypatch):
+    from starlette.requests import Request
+
+    async def unexpected_form_parse(*args, **kwargs):
+        raise AssertionError('unauthorized receipt was sent to the multipart parser')
+
+    monkeypatch.setattr(Request, '_get_form', unexpected_form_parse)
+    response = client.post('/api/v1/orders/AZ-SAMPLE/receipt-file',
+                           files={'file': ('sample.png', b'SAMPLE', 'image/png')},
+                           headers={'Origin': 'http://localhost:3000'})
+    assert response.status_code == 404
+
+
 def test_receipt_upload_and_tracking(client, db_session, admin_client, monkeypatch):
     item = _create_catalog_item(db_session, on_hand=5, price_minor=250000)
 

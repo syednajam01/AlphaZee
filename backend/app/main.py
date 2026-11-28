@@ -36,6 +36,7 @@ from app.api.v1 import admin_vendor_users as admin_vendor_users_router
 from app.api.v1 import store_settings as store_settings_router
 from app.config import settings
 from app.services.maintenance import maintenance_lifespan
+from app.upload_intake import UploadIntakeMiddleware
 
 # ── Application instance ──────────────────────────────────────────────────────
 # Swagger UI (/docs) and ReDoc (/redoc) are disabled in production to avoid
@@ -57,6 +58,7 @@ app = FastAPI(
 
 # ── CORS ──────────────────────────────────────────────────────────────────────
 # Allowed origins are configured via ALLOWED_ORIGINS in .env.
+app.add_middleware(UploadIntakeMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -85,7 +87,6 @@ app.include_router(vendor_portal_router.router, prefix="/api/v1")
 app.include_router(admin_vendor_users_router.router, prefix="/api/v1")
 app.include_router(store_settings_router.public_router, prefix="/api/v1")
 app.include_router(store_settings_router.admin_router, prefix="/api/v1")
-app.add_middleware(media_router.LimitedUploadMiddleware)
 
 
 @app.middleware('http')

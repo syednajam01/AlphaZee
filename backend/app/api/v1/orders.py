@@ -14,7 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.orders import OrderItemRequest
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -29,8 +31,9 @@ from app.services.checkout_attempts import (
 from app.models.orders import Order, PaymentReceipt
 from app.config import settings
 from app.services.payment_evidence import (
-    MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence, validate_payment_evidence,
+    payment_evidence_response, store_payment_evidence, validate_payment_evidence,
 )
+from app.upload_intake import RECEIPT_BODY_LIMIT
 from app.models.catalog import Variant
 from app.services.order_access import (
     consume_checkout_abandonment, exchange_access_code, issue_checkout_access,
@@ -386,24 +389,44 @@ def upload_order_receipt(
 
 
 @router.post('/{order_number}/receipt-file', response_model=OrderResponseSchema,
-             dependencies=[Depends(require_trusted_origin)], max_body_size=MAX_EVIDENCE_BYTES + 65536)
-def upload_order_receipt_file(order_number: str, request: Request, file: UploadFile = File(...),
-                              bank_reference: str | None = Form(default=None, max_length=100),
-                              db: Session = Depends(get_db)) -> OrderResponseSchema:
-    order_id = require_order_access(db, request, order_number=order_number).id
-    db.rollback()
-    content, content_type = validate_payment_evidence(file.file)
-    # Revocation takes the same order lock. Recheck access after acquiring it.
-    db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
-    order = require_order_access(db, request, order_id=order_id)
-    try:
-        store_payment_evidence(db, order, content, content_type, bank_reference)
-        db.commit()
-    except ValueError as error:
+             dependencies=[Depends(require_trusted_origin)], max_body_size=RECEIPT_BODY_LIMIT,
+             openapi_extra={'requestBody': {'required': True, 'content': {'multipart/form-data': {
+                 'schema': {'type': 'object', 'required': ['file'], 'properties': {
+                     'file': {'type': 'string', 'format': 'binary'},
+                     'bank_reference': {'type': 'string', 'maxLength': 100},
+                 }},
+             }}}})
+async def upload_order_receipt_file(order_number: str, request: Request,
+                                    db: Session = Depends(get_db)) -> OrderResponseSchema:
+    def begin():
+        identifier = require_order_access(db, request, order_number=order_number).id
         db.rollback()
-        raise HTTPException(409, str(error)) from error
-    db.refresh(order)
-    return _order_to_response(order)
+        return identifier
+
+    order_id = await run_in_threadpool(begin)
+
+    def save(file, bank_reference):
+        content, content_type = validate_payment_evidence(file.file)
+        # Revocation takes the same order lock. Recheck access after acquiring it.
+        db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
+        order = require_order_access(db, request, order_id=order_id)
+        try:
+            store_payment_evidence(db, order, content, content_type, bank_reference)
+            db.commit()
+        except ValueError as error:
+            db.rollback()
+            raise HTTPException(409, str(error)) from error
+        db.refresh(order)
+        return _order_to_response(order)
+
+    async with request.form(max_files=1, max_fields=1, max_part_size=1024) as form:
+        file = form.get('file')
+        bank_reference = form.get('bank_reference')
+        if not isinstance(file, UploadFile):
+            raise HTTPException(422, 'Choose one payment proof file.')
+        if bank_reference is not None and (not isinstance(bank_reference, str) or len(bank_reference) > 100):
+            raise HTTPException(422, 'The bank reference can contain at most 100 characters.')
+        return await run_in_threadpool(save, file, bank_reference)
 
 
 @router.get('/{order_number}/payment-evidence/{digest}')
