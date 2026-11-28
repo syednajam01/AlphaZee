@@ -23,7 +23,7 @@ from app.models.inventory import InventoryBalance, SupplierVariant
 from app.models.suppliers import Supplier
 from app.models.suppliers import UserAccount
 from app.services.orders import confirm_supplier_acceptance, record_payment_instructions_sent
-from app.models.orders import Order, OrderLine
+from app.models.orders import Order, OrderLine, PaymentReceipt
 from app.models.inventory import StockReservation
 from app.queries.inventory import adjust_inventory
 from app.queries.reservations import get_inventory_summary
@@ -322,7 +322,7 @@ def test_post_order_invalid_phone_returns_422(client, db_session):
     assert res.status_code == 422
 
 
-def test_receipt_upload_and_tracking(client, db_session, admin_client):
+def test_receipt_upload_and_tracking(client, db_session, admin_client, monkeypatch):
     item = _create_catalog_item(db_session, on_hand=5, price_minor=250000)
 
     # 1. Place Bank Transfer order
@@ -404,6 +404,26 @@ def test_receipt_upload_and_tracking(client, db_session, admin_client):
         headers={'Origin': 'http://localhost:3000'})
     assert restored.status_code == 200
     assert other_client.get(f"/api/v1/orders/{order_num}").status_code == 200
+
+    from app.api.v1 import orders as order_routes
+    from app.services.order_access import revoke_order_access
+
+    order_id = db_session.scalar(select(Order.id).where(Order.order_number == order_num))
+    db_session.commit()
+    validate = order_routes.validate_payment_evidence
+
+    def revoke_during_decode(file):
+        assert not db_session.in_transaction()
+        result = validate(file)
+        revoke_order_access(db_session, order_id)
+        db_session.commit()
+        return result
+
+    monkeypatch.setattr(order_routes, 'validate_payment_evidence', revoke_during_decode)
+    rejected = client.post(evidence_url, files=evidence, data={'bank_reference': 'SAMPLE REVOKED'}, headers=proof_headers)
+    assert rejected.status_code == 404
+    assert db_session.scalar(select(PaymentReceipt.id).where(PaymentReceipt.order_id == order_id,
+                           PaymentReceipt.bank_reference == 'SAMPLE REVOKED')) is None
 
 
 def test_order_access_is_scoped_hashed_and_revocable(client, db_session):

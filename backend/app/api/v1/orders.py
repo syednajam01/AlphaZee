@@ -28,7 +28,9 @@ from app.services.checkout_attempts import (
 )
 from app.models.orders import Order, PaymentReceipt
 from app.config import settings
-from app.services.payment_evidence import MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence
+from app.services.payment_evidence import (
+    MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence, validate_payment_evidence,
+)
 from app.models.catalog import Variant
 from app.services.order_access import (
     consume_checkout_abandonment, exchange_access_code, issue_checkout_access,
@@ -388,9 +390,14 @@ def upload_order_receipt(
 def upload_order_receipt_file(order_number: str, request: Request, file: UploadFile = File(...),
                               bank_reference: str | None = Form(default=None, max_length=100),
                               db: Session = Depends(get_db)) -> OrderResponseSchema:
-    order = require_order_access(db, request, order_number=order_number)
+    order_id = require_order_access(db, request, order_number=order_number).id
+    db.rollback()
+    content, content_type = validate_payment_evidence(file.file)
+    # Revocation takes the same order lock. Recheck access after acquiring it.
+    db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
+    order = require_order_access(db, request, order_id=order_id)
     try:
-        store_payment_evidence(db, order, file.file, bank_reference)
+        store_payment_evidence(db, order, content, content_type, bank_reference)
         db.commit()
     except ValueError as error:
         db.rollback()

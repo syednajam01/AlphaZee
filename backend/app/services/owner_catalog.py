@@ -4,15 +4,7 @@ import uuid
 from sqlalchemy import select, func, delete, update
 from sqlalchemy.orm import Session
 from app.models.catalog import Collection, Product, Variant, AvailabilityStatus
-
-
-class CatalogError(Exception):
-    def __init__(self, code, message, status=422, fields=None, current_version=None):
-        self.detail = {'code': code, 'message': message, 'fields': fields or []}
-        if current_version is not None:
-            self.detail['current_version'] = current_version
-        self.status = status
-        super().__init__(message)
+from app.services.catalog_errors import CatalogError
 
 
 def locked(db, model, identifier, version):

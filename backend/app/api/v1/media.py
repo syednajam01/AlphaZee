@@ -286,23 +286,16 @@ def content(asset_id: str, variant: str | None = Query(None), db: Session = Depe
     if variant:
         if variant not in storage.VARIANT_SPECS:
             raise HTTPException(400, 'Invalid variant requested')
-        if asset.kind != 'image':
-            if asset.poster_id:
-                poster = db.get(MediaAsset, asset.poster_id)
-                if poster and poster.state == 'ready':
-                    try:
-                        vpath = storage.ensure_image_variant(poster.storage_key, variant)
-                        return FileResponse(vpath, media_type='image/webp', headers={
-                            'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-                            'Content-Disposition': 'inline', 'ETag': f'"{poster.checksum}_{variant}"',
-                        })
-                    except CatalogError: pass
-            raise HTTPException(400, 'Variants are only supported for images')
+        image = asset if asset.kind == 'image' else (db.get(MediaAsset, asset.poster_id) if asset.poster_id else None)
+        if image is None or image.state != 'ready':
+            raise HTTPException(400, 'No image or video poster is available for this variant')
+        key, checksum = image.storage_key, image.checksum
+        db.rollback()
         try:
-            vpath = storage.ensure_image_variant(asset.storage_key, variant)
+            vpath = storage.ensure_image_variant(key, variant)
             return FileResponse(vpath, media_type='image/webp', headers={
                 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-                'Content-Disposition': 'inline', 'ETag': f'"{asset.checksum}_{variant}"',
+                'Content-Disposition': 'inline', 'ETag': f'"{checksum}_{variant}"',
             })
         except CatalogError as e:
             raise HTTPException(e.status, e.detail) from None

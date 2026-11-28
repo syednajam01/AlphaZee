@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     catalog_upload_video_limit: int = Field(default=5 * 1024**3, ge=1, le=5 * 1024**3)
     catalog_original_retention_hours: int = Field(default=48, ge=0, le=168)
     catalog_upload_enabled: bool = False
+    catalog_decoder_socket: str = ''
+    receipt_decoder_socket: str = ''
+    media_decoder_required: bool = False
 
     # ── Application ───────────────────────────────────────────────────────────
     app_env: str = "development"

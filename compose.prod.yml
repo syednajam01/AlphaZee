@@ -54,12 +54,21 @@ services:
     environment:
       <<: *api_environment
       REPORT_EXPORT_WORKER_ENABLED: "true"
+      MEDIA_DECODER_REQUIRED: "true"
+      CATALOG_DECODER_SOCKET: /var/run/alphazee-catalog-decoder/decoder.sock
+      RECEIPT_DECODER_SOCKET: /var/run/alphazee-receipt-decoder/decoder.sock
       DATABASE_URL: ${RUNTIME_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL using the db service hostname}}
     volumes:
       - catalog_media:/var/lib/alphazee/catalog-media
+      - catalog_decoder_socket:/var/run/alphazee-catalog-decoder:ro
+      - receipt_decoder_socket:/var/run/alphazee-receipt-decoder:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
+      media-decoder:
+        condition: service_healthy
+      receipt-decoder:
+        condition: service_healthy
     restart: unless-stopped
 
   web:
@@ -89,6 +98,8 @@ services:
       <<: *api_environment
       DATABASE_URL: ${RUNTIME_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL using the db service hostname}}
       PRODUCTION_MAINTENANCE_ENABLED: "false"
+      MEDIA_DECODER_REQUIRED: "true"
+      CATALOG_DECODER_SOCKET: /var/run/alphazee-catalog-decoder/decoder.sock
     command: ["python", "-m", "scripts.process_catalog_uploads"]
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/alphazee-catalog-worker-ready"]
@@ -98,15 +109,56 @@ services:
       start_period: 15s
     volumes:
       - catalog_media:/var/lib/alphazee/catalog-media
+      - catalog_decoder_socket:/var/run/alphazee-catalog-decoder:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
+      media-decoder:
+        condition: service_healthy
     restart: unless-stopped
     mem_limit: 1500m
     cpus: 1.5
+
+  media-decoder:
+    <<: &decoder_service
+      image: alphazee-api:${IMAGE_TAG:-local}
+      build: ./backend
+      user: "10001:10001"
+      init: true
+      network_mode: none
+      cap_drop: [ALL]
+      security_opt: ["no-new-privileges:true"]
+      read_only: true
+      pids_limit: 64
+      restart: unless-stopped
+      healthcheck:
+        test: ["CMD", "python", "-m", "scripts.media_decoder", "--health"]
+        interval: 5s
+        timeout: 4s
+        retries: 8
+        start_period: 10s
+    command: ["python", "-m", "scripts.media_decoder", "--serve", "catalog"]
+    volumes:
+      - catalog_decoder_socket:/var/run/alphazee-decoder
+      - catalog_decoder_scratch:/var/lib/alphazee-decoder
+    mem_limit: 1800m
+    cpus: 1.5
+
+  receipt-decoder:
+    <<: *decoder_service
+    command: ["python", "-m", "scripts.media_decoder", "--serve", "receipt"]
+    volumes:
+      - receipt_decoder_socket:/var/run/alphazee-decoder
+    tmpfs:
+      - /var/lib/alphazee-decoder:rw,nosuid,nodev,noexec,size=32m,uid=10001,gid=10001,mode=0700
+    mem_limit: 640m
+    cpus: 0.75
 
 volumes:
   pgdata:
   caddy_data:
   caddy_config:
   catalog_media:
+  catalog_decoder_socket:
+  receipt_decoder_socket:
+  catalog_decoder_scratch:

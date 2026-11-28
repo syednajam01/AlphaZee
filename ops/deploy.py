@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 from urllib.request import urlopen
@@ -182,12 +183,14 @@ class Deployer:
             if not {(self.config['volumes'][key], target) for key, target in expected} <= mounts:
                 raise DeploymentError('Existing container mounts do not match the recorded volume identities')
 
-    def override(self, directory, api, web, catalog_worker=False):
+    def override(self, directory, api, web, catalog_worker=False, media_decoders=False):
         path = Path(directory) / 'images.json'
         services = {'api': {'image': api}, 'migrate': {'image': api}, 'web': {'image': web}}
         if catalog_worker:
             services['api']['environment'] = {'CATALOG_UPLOAD_ENABLED': 'true'}
             services['catalog-worker'] = {'image': api}
+        if media_decoders:
+            services.update({name: {'image': api} for name in ('media-decoder', 'receipt-decoder')})
         atomic_json(path, {'services': services,
                            'volumes': {key: {'name': value, 'external': True} for key, value in self.config['volumes'].items()}})
         return path
@@ -232,23 +235,30 @@ class Deployer:
 
     @contextmanager
     def media_backup_snapshot(self):
-        # Keep the same advisory lock used by the catalog publisher. The database
-        # snapshot remains available to pg_dump until this session commits.
+        # Keep the database snapshot alive for pg_dump. The media lock only needs
+        # to cover establishing the snapshot and pinning its files.
         command = self.compose_command(self.config['compose_files'], 'exec', '-T', 'db', 'sh', '-c',
             'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"')
         with subprocess.Popen([str(arg) for arg in command], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as process:
+            def read_lines(count):
+                response = Queue(maxsize=1)
+                Thread(target=lambda: response.put([process.stdout.readline() for _ in range(count)]),
+                       daemon=True).start()
+                return response.get(timeout=15)
+
+            def release_media_lock():
+                process.stdin.write(b"SELECT pg_advisory_unlock(7814620193981);\n")
+                if read_lines(1)[0].strip() != b't':
+                    raise DeploymentError('Could not release the media backup lock.')
+
             try:
                 process.stdin.write(b"SET lock_timeout = '8s';\n"
                     b"SELECT json_build_object('lock', 1) FROM pg_advisory_lock(7814620193981);\n"
                     b"BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL idle_in_transaction_session_timeout = '5min';\n"
                     b"SELECT json_build_object('snapshot', pg_export_snapshot(), 'keys', "
                     b"ARRAY(SELECT storage_key FROM media_assets WHERE state='ready' ORDER BY storage_key));\n")
-                response = Queue(maxsize=1)
-                reader = Thread(target=lambda: response.put((process.stdout.readline(), process.stdout.readline())),
-                                daemon=True)
-                reader.start()
-                acquired, snapshot = response.get(timeout=15)
+                acquired, snapshot = read_lines(2)
                 if not acquired or json.loads(acquired).get('lock') != 1:
                     raise DeploymentError('Could not acquire the media backup lock.')
                 result = json.loads(snapshot)
@@ -256,10 +266,10 @@ class Deployer:
                         or any(not re.fullmatch(r'[0-9a-f]{32}\.(jpg|png|webp|mp4|webm)', key)
                                for key in result['keys'])):
                     raise DeploymentError('Invalid media backup manifest.')
-                yield result
+                yield result, release_media_lock
                 process.stdin.write(b"COMMIT;\n\\q\n")
                 if process.wait(timeout=15):
-                    raise DeploymentError('Media backup lost its consistency lock.')
+                    raise DeploymentError('Media backup lost its database snapshot.')
             except (OSError, ValueError, KeyError, Empty, subprocess.TimeoutExpired):
                 raise DeploymentError('Unable to capture a consistent online media backup.') from None
             finally:
@@ -267,14 +277,25 @@ class Deployer:
                     process.kill()
 
     def capture_online_backup(self, directory, mount):
-        with self.media_backup_snapshot() as manifest:
-            with (directory / 'database.dump').open('wb') as stream:
-                self.live('exec', '-T', 'db', 'sh', '-c',
-                          'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --snapshot="$1"',
-                          'pg_dump', manifest['snapshot'], output=stream)
+        # A hard link preserves published bytes on the same filesystem if an owner
+        # deletes or replaces the object while the database dump or archive runs.
+        with TemporaryDirectory(prefix='.backup-', dir=mount) as temporary:
+            pinned = Path(temporary) / 'objects'
+            pinned.mkdir()
+            with self.media_backup_snapshot() as (manifest, release_media_lock):
+                for key in manifest['keys']:
+                    source = Path(mount) / 'objects' / key
+                    if source.is_symlink() or not source.is_file():
+                        raise DeploymentError('A published media file is unavailable for backup.')
+                    os.link(source, pinned / key)
+                release_media_lock()
+                with (directory / 'database.dump').open('wb') as stream:
+                    self.live('exec', '-T', 'db', 'sh', '-c',
+                              'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --snapshot="$1"',
+                              'pg_dump', manifest['snapshot'], output=stream)
             files = directory / 'media-objects.txt'
             files.write_text(''.join(f'objects/{key}\n' for key in manifest['keys']), encoding='ascii')
-            run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '-T', files])
+            run(['tar', '-C', temporary, '-czf', directory / 'media.tar.gz', '-T', files])
 
     def backup(self, sha):
         run(['az', 'login', '--identity', '--output', 'none'])
@@ -302,7 +323,7 @@ class Deployer:
             raise DeploymentError('Not enough free disk to capture a backup without endangering the running database')
         directory = self.state / 'backups' / (sha + '-' + str(time.time_ns()))
         directory.mkdir(parents=True, mode=0o700)
-        online_backup = self.config.get('online_media_backup') is True
+        online_backup = self.config.get('online_media_backup', True) is not False
         if online_backup:
             self.capture_online_backup(directory, mount)
         else:
@@ -401,6 +422,8 @@ class Deployer:
         if worker:
             run(['docker', 'stop', '--time', '60', worker])
         services = ('catalog-worker', 'api', 'web') if release.get('catalog_worker') else ('api', 'web')
+        if release.get('media_decoders'):
+            services = ('media-decoder', 'receipt-decoder') + services
         for service in services:
             self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '120', service,
                          env_file=release['env_file'])
@@ -449,13 +472,15 @@ class Deployer:
         if head != target_head and target_head not in manifest['backward_compatible_heads']:
             raise DeploymentError('New migration requires an explicit reviewed backward-compatible head in ops/migration-policy.json')
         catalog_worker = self.config.get('catalog_upload_worker_enabled') is True
-        files = [str(directory / 'compose.prod.yml'), str(self.override(directory, manifest['api'], manifest['web'], catalog_worker))]
+        files = [str(directory / 'compose.prod.yml'), str(self.override(
+            directory, manifest['api'], manifest['web'], catalog_worker, media_decoders=True))]
         environment = self.snapshot_environment(directory)
         self.compose(files, 'config', '--quiet', env_file=environment['env_file'])
         backup = self.backup(manifest['sha'])
         # run always creates a new container; never reuse a stale completed migrate job.
         self.compose(files, *migration_args(), env_file=environment['env_file'])
-        release = dict(manifest, head=target_head, files=files, backup=backup, catalog_worker=catalog_worker, **environment)
+        release = dict(manifest, head=target_head, files=files, backup=backup, catalog_worker=catalog_worker,
+                       media_decoders=True, **environment)
         try:
             self.activate(release)
         except DeploymentError:

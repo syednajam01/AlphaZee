@@ -3,32 +3,35 @@ from hashlib import sha256
 from io import BytesIO
 
 from fastapi import HTTPException, Response
-from PIL import Image
 from sqlalchemy import select
 
 from app.models.orders import PaymentReceipt, PrivatePaymentEvidence
+from app.services.catalog_errors import CatalogError
+from app.services.decoder_client import decode, decoder_socket
 from app.services.orders import upload_payment_receipt
+from app.services.receipt_validation import FORMATS, INVALID_PROOF, MAX_EVIDENCE_BYTES, validate_receipt_native
 
 
-MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
-FORMATS = {'JPEG': 'image/jpeg', 'PNG': 'image/png'}
-
-
-def store_payment_evidence(db, order, file, bank_reference):
+def validate_payment_evidence(file):
     content = file.read(MAX_EVIDENCE_BYTES + 1)
     if len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(413, 'The payment proof must be 8 MiB or smaller.')
+    if not content:
+        raise HTTPException(422, INVALID_PROOF)
     try:
-        with Image.open(BytesIO(content), formats=list(FORMATS)) as image:
-            if image.width * image.height > 24_000_000 or getattr(image, 'n_frames', 1) != 1:
-                raise ValueError('Unsupported evidence dimensions or frames')
-            image.verify()
-            content_type = FORMATS[image.format]
-        with Image.open(BytesIO(content), formats=list(FORMATS)) as image:
-            image.load()
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
-        raise HTTPException(422, 'Choose a valid, single-image PNG or JPEG payment proof.') from error
+        if socket_path := decoder_socket('receipt'):
+            with decode(socket_path, BytesIO(content), len(content), 'receipt', 35) as (response, _):
+                content_type = response['content_type']
+                if content_type not in FORMATS.values():
+                    raise ValueError('Invalid receipt content type')
+        else:
+            content_type = validate_receipt_native(BytesIO(content))
+    except CatalogError as error:
+        raise HTTPException(error.status, str(error)) from None
+    return content, content_type
 
+
+def store_payment_evidence(db, order, content, content_type, bank_reference):
     digest = sha256(content).hexdigest()
     url = f'/api/v1/orders/{order.order_number}/payment-evidence/{digest}'
     receipt = upload_payment_receipt(db, order_id=order.id, receipt_image_url=url,

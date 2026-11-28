@@ -144,6 +144,7 @@ class ReleaseTransaction(unittest.TestCase):
         self.deployer.live = Mock()
         self.deployer.live.side_effect = ['0', None, deploy.DeploymentError('Dump failed'), None]
         self.config['restore_proof'] = 'proof.json'
+        self.config['online_media_backup'] = False
         self.config['backup_storage_account'] = 'sampleprivate'
         self.config['backup_container'] = 'private-backups'
         self.external.side_effect = lambda args, **kwargs: '0 /sample' if args[0] == 'du' else ''
@@ -151,6 +152,19 @@ class ReleaseTransaction(unittest.TestCase):
             with self.assertRaisesRegex(deploy.DeploymentError, 'Dump failed'):
                     deploy.Deployer.backup(self.deployer, SHA)
         self.assertEqual(self.deployer.live.call_args_list[-1].args, ('start', 'api'))
+
+    def test_backup_defaults_to_online_without_stopping_the_api(self):
+        self.config['backup_storage_account'] = 'sampleprivate'
+        self.config['backup_container'] = 'private-backups'
+        self.config.pop('online_media_backup', None)
+        self.deployer.live = Mock(return_value='0')
+        self.deployer.capture_online_backup = Mock(side_effect=deploy.DeploymentError('Snapshot interrupted'))
+        self.external.side_effect = lambda args, **kwargs: {'du': '0 /sample', 'docker': str(self.root)}.get(args[0], '')
+        with patch.object(deploy, 'recent_restore_proof'):
+            with self.assertRaisesRegex(deploy.DeploymentError, 'Snapshot interrupted'):
+                deploy.Deployer.backup(self.deployer, SHA)
+        self.deployer.capture_online_backup.assert_called_once()
+        self.assertFalse(any(call.args[0] in ('stop', 'start') for call in self.deployer.live.call_args_list))
 
     def test_catalog_worker_must_be_healthy_before_api_activation(self):
         release = {'files': ['compose.prod.yml'], 'env_file': 'sample.env', 'catalog_worker': True}
@@ -168,6 +182,19 @@ class ReleaseTransaction(unittest.TestCase):
         services = json.loads(path.read_text())['services']
         self.assertEqual(services['catalog-worker']['image'], 'api-digest')
         self.assertEqual(services['api']['environment']['CATALOG_UPLOAD_ENABLED'], 'true')
+
+    def test_decoders_use_reviewed_image_and_start_before_their_consumers(self):
+        path = self.deployer.override(self.release, 'api-digest', 'web-digest', True, media_decoders=True)
+        services = json.loads(path.read_text())['services']
+        self.assertEqual(services['media-decoder']['image'], 'api-digest')
+        self.assertEqual(services['receipt-decoder']['image'], 'api-digest')
+        self.deployer.running_catalog_worker = Mock(return_value='')
+        self.deployer.compose = Mock()
+        self.deployer.smoke = Mock()
+        state = {'files': ['compose.prod.yml'], 'env_file': 'sample.env', 'catalog_worker': True, 'media_decoders': True}
+        deploy.Deployer.activate(self.deployer, state)
+        self.assertEqual([call.args[-1] for call in self.deployer.compose.call_args_list],
+                         ['media-decoder', 'receipt-decoder', 'catalog-worker', 'api', 'web'])
 
 
 class Validation(unittest.TestCase):

@@ -16,6 +16,8 @@ RUN python -m pip install --upgrade pip==26.3 \
     && mkdir -p /var/lib/alphazee/catalog-media/staging /var/lib/alphazee/catalog-media/objects \
     && chown -R app:app /var/lib/alphazee/catalog-media
 ENV CATALOG_MEDIA_ROOT=/var/lib/alphazee/catalog-media
+RUN install -d -o app -g app -m 0700 /var/run/alphazee-decoder /var/run/alphazee-catalog-decoder \
+    /var/run/alphazee-receipt-decoder /var/lib/alphazee-decoder
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app app ./app

@@ -1,19 +1,25 @@
 """Exercise the owner API and worker together with a private storage double."""
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
+from azure.core.exceptions import AzureError
 import pytest
 from PIL import Image
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.api.v1.media import originals_store
 from app.config import settings
 from app.main import app
 from app.models.auth import OwnerCredential
-from app.models.media import CatalogUpload
+from app.models.media import CatalogUpload, MediaAsset
+from app.models.suppliers import UserAccount
+from app.services import media_storage
 from app.services.catalog_blob import BLOCK_SIZE, CatalogOriginals, expected_blocks
 from scripts import process_catalog_uploads as worker
 
@@ -64,10 +70,12 @@ def test_upload_worker_and_retention(admin_client, admin_headers, client, db_ses
             return '"immutable"'
 
         def download(self, identifier, etag, size, target):
+            assert not db_session.in_transaction()
             assert identifier == upload_id and etag == '"immutable"' and size == len(data)
             target.write(data)
 
         def delete(self, identifier, etag):
+            assert not db_session.in_transaction()
             deletions.append((identifier, etag))
 
     originals = Originals()
@@ -111,3 +119,106 @@ def test_worker_can_reclaim_or_skip_interrupted_jobs(db_session, admin_headers):
     assert exhausted.state == 'failed'
     assert worker.claim(db_session) == (expected_id, 2)
     assert worker.claim(db_session) is None
+
+
+def test_retention_backs_off_a_failed_delete_and_processes_the_next_job(db_session, admin_headers, monkeypatch):
+    monkeypatch.setattr(settings, 'catalog_original_retention_hours', 0)
+    owner_id = db_session.scalar(select(OwnerCredential.user_id).limit(1))
+    now = datetime.now(timezone.utc)
+    failed_id, healthy_id = uuid4().hex, uuid4().hex
+    for index, identifier in enumerate((failed_id, healthy_id)):
+        db_session.add(CatalogUpload(id=identifier, owner_id=owner_id, original_name='sample.png',
+            kind='image', byte_size=10, state='ready', original_etag='"fixture"',
+            created_at=now - timedelta(hours=2), expires_at=now + timedelta(hours=1),
+            finished_at=now - timedelta(minutes=30 - index)))
+    db_session.commit()
+    deleted = []
+
+    class Originals:
+        def delete(self, identifier, etag):
+            assert not db_session.in_transaction()
+            deleted.append(identifier)
+            if identifier == failed_id:
+                raise AzureError('Temporary test storage failure')
+
+    worker.cleanup(db_session, Originals())
+    worker.cleanup(db_session, Originals())
+    assert deleted == [failed_id, healthy_id]
+    assert db_session.get(CatalogUpload, healthy_id).original_etag is None
+    failed = db_session.get(CatalogUpload, failed_id)
+    assert failed.original_etag == '"fixture"' and failed.next_attempt_at > now
+    failed.next_attempt_at = now - timedelta(seconds=1)
+    db_session.commit()
+    worker.cleanup(db_session, Originals())
+    assert deleted == [failed_id, healthy_id, failed_id]
+
+
+def test_reclaimed_worker_cannot_publish_after_another_worker_finishes(test_engine, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, 'catalog_media_root', tmp_path / 'media')
+    monkeypatch.setattr(worker, 'SessionLocal', lambda: Session(test_engine))
+    data = BytesIO()
+    Image.new('RGB', (32, 24), 'blue').save(data, format='PNG')
+    stale = BytesIO()
+    Image.new('RGB', (32, 24), 'red').save(stale, format='PNG')
+    size = max(len(data.getvalue()), len(stale.getvalue()))
+    upload_id = uuid4().hex
+    now = datetime.now(timezone.utc)
+    with Session(test_engine) as db:
+        owner = UserAccount(auth_subject=f'local-test:{upload_id}', display_name='SAMPLE media worker', is_active=True)
+        db.add(owner)
+        db.flush()
+        owner_id = owner.id
+        db.add(CatalogUpload(id=upload_id, owner_id=owner_id, original_name='sample.png',
+            kind='image', byte_size=size, state='queued', original_etag='"fixture"',
+            created_at=now, expires_at=now + timedelta(hours=1)))
+        db.commit()
+        first = worker.claim(db)
+        assert worker.renew_claim(db, first)
+
+    downloading, resume = Event(), Event()
+
+    class Originals:
+        def __init__(self, blocked=False):
+            self.blocked = blocked
+
+        def download(self, identifier, etag, size, target):
+            if self.blocked:
+                downloading.set()
+                assert resume.wait(15)
+            content = stale.getvalue() if self.blocked else data.getvalue()
+            target.write(content.ljust(size, b'\0'))
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            delayed = pool.submit(worker.process, first, Originals(blocked=True))
+            try:
+                assert downloading.wait(10)
+                with Session(test_engine) as db:
+                    job = db.get(CatalogUpload, upload_id, with_for_update={'nowait': True})
+                    job.next_attempt_at = now - timedelta(seconds=1)
+                    db.commit()
+                    assert not worker.renew_claim(db, first)
+                    second = worker.claim(db)
+                    assert second == (upload_id, 2)
+                    assert not worker.renew_claim(db, first)
+                worker.process(second, Originals())
+                with Session(test_engine) as db:
+                    assert db.get(CatalogUpload, upload_id).state == 'ready'
+                    key = db.get(MediaAsset, upload_id).storage_key
+                    original_output = media_storage.object_path(key).read_bytes()
+            finally:
+                resume.set()
+            delayed.result(timeout=15)
+        with Session(test_engine) as db:
+            assert db.get(CatalogUpload, upload_id).attempts == 2
+            assert db.get(CatalogUpload, upload_id).state == 'ready'
+            assert media_storage.object_path(key).read_bytes() == original_output
+            assert len(list(media_storage.variants_dir().glob('*.webp'))) == len(media_storage.VARIANT_SPECS)
+            assert not list(media_storage.paths()[0].iterdir())
+    finally:
+        with Session(test_engine) as db:
+            for model, key_to_delete in ((CatalogUpload, upload_id), (MediaAsset, upload_id), (UserAccount, owner_id)):
+                if row := db.get(model, key_to_delete):
+                    db.delete(row)
+                    db.flush()
+            db.commit()
