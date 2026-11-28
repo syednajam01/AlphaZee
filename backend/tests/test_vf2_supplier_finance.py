@@ -245,6 +245,12 @@ def test_double_submit_payment_idempotency(db_session: Session, test_supplier: S
     # Only 1 payment entry exists in database
     count = db_session.query(SupplierLedgerEntry).filter_by(source_event_key=f"payment:{test_supplier.id}:unique-token-999").count()
     assert count == 1
+    with pytest.raises(HTTPException) as changed:
+        service.post_supplier_payment(db_session, test_supplier.id, SupplierPaymentRequest(
+            amount_minor=5000, reference='TRX-DOUBLE-SUBMIT', effective_date=today,
+            idempotency_key='unique-token-999', auto_allocate_fifo=False,
+        ))
+    assert changed.value.status_code == 409
 
 
 def test_unallocated_payment_creates_advance(db_session: Session, test_supplier: Supplier):

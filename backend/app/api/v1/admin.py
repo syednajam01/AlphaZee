@@ -10,7 +10,7 @@ Handles:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from pydantic import BaseModel, Field
 
@@ -20,11 +20,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.v1.orders import _order_to_response
+from app.config import settings
 from app.database import get_db
 from app.models.catalog import Variant, Product
-from app.models.inventory import InventoryBalance, SupplierVariant
-from app.models.orders import Order, PaymentReceipt
+from app.models.inventory import InventoryBalance, StockReservation, SupplierVariant
+from app.models.orders import Order, OrderLine, PaymentReceipt
 from app.services.payment_evidence import payment_evidence_response
+from app.queries.stock_rules import holding_predicate
 from app.models.shipments import Shipment
 from app.models.suppliers import Supplier, UserAccount
 from app.models.vendor_portal import VendorUser
@@ -292,7 +294,19 @@ def list_admin_orders(
         base_stmt = base_stmt.where(or_(Order.order_number.ilike(term, escape='\\'),
                                        Order.customer_phone.ilike(term, escape='\\')))
     if order_status:
-        base_stmt = base_stmt.where(Order.order_status == order_status.strip().lower())
+        selection = order_status.strip().lower()
+        if selection == 'hold_review':
+            now = datetime.now(timezone.utc)
+            has_hold = (select(StockReservation.id).join(OrderLine, OrderLine.id == StockReservation.order_line_id)
+                        .where(OrderLine.order_id == Order.id, holding_predicate()).exists())
+            base_stmt = base_stmt.where(
+                Order.order_status.in_(('placed', 'confirmed')), has_hold,
+                or_(Order.placed_at <= now - timedelta(hours=settings.order_hold_review_hours),
+                    Order.payment_review_status == 'required',
+                    (Order.payment_status == 'pending') & (Order.payment_deadline_at <= now)),
+            )
+        else:
+            base_stmt = base_stmt.where(Order.order_status == selection)
 
     count_stmt = select(func.count()).select_from(base_stmt.subquery())
     total = db.scalar(count_stmt) or 0

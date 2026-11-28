@@ -31,6 +31,9 @@ def test_owner_search_pagination_stable_and_no_implicit_writes(admin_client,db_s
     cancel_order(db_session,order_id=rows[0].id);db_session.flush()
     result=admin_client.get('/api/v1/admin/orders',params={'q':'SAMPLE-M7-','order_status':'cancelled'}).json()
     assert result['total']==1 and result['orders'][0]['id']==str(rows[0].id)
+    review = admin_client.get('/api/v1/admin/orders', params={'q': 'SAMPLE-M7-', 'order_status': 'hold_review'})
+    assert review.status_code == 200, review.text
+    assert review.json()['total'] == 22
     assert db_session.scalar(select(func.count(StockReservation.id)).where(StockReservation.stage=='held'))==22
 
 

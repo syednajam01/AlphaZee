@@ -152,6 +152,23 @@ class ReleaseTransaction(unittest.TestCase):
                     deploy.Deployer.backup(self.deployer, SHA)
         self.assertEqual(self.deployer.live.call_args_list[-1].args, ('start', 'api'))
 
+    def test_catalog_worker_must_be_healthy_before_api_activation(self):
+        release = {'files': ['compose.prod.yml'], 'env_file': 'sample.env', 'catalog_worker': True}
+        self.deployer.running_catalog_worker = Mock(return_value='')
+        self.deployer.compose = Mock(side_effect=deploy.DeploymentError('Worker failed readiness'))
+        self.deployer.smoke = Mock()
+        with self.assertRaisesRegex(deploy.DeploymentError, 'Worker failed readiness'):
+            deploy.Deployer.activate(self.deployer, release)
+        self.assertEqual(self.deployer.compose.call_count, 1)
+        self.assertEqual(self.deployer.compose.call_args.args[-1], 'catalog-worker')
+        self.deployer.smoke.assert_not_called()
+
+    def test_worker_override_uses_the_reviewed_api_image(self):
+        path = self.deployer.override(self.release, 'api-digest', 'web-digest', True)
+        services = json.loads(path.read_text())['services']
+        self.assertEqual(services['catalog-worker']['image'], 'api-digest')
+        self.assertEqual(services['api']['environment']['CATALOG_UPLOAD_ENABLED'], 'true')
+
 
 class Validation(unittest.TestCase):
     def test_mutable_foreign_or_malformed_images_rejected(self):
