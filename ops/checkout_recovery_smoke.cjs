@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
 const origin = 'http://127.0.0.1:13001';
+const startOver = process.argv.includes('--start-over');
 
 async function openCheckout(page) {
   const cart = page.locator('#cart-drawer');
@@ -10,6 +11,21 @@ async function openCheckout(page) {
   }
   await page.locator('#btn-checkout').click();
   await page.locator('#checkout-modal').waitFor({ state: 'visible' });
+}
+
+async function confirmOrder(page, buyer) {
+  for (const [field, value] of Object.entries({
+    'customer-name': buyer,
+    'customer-phone': '03001234567',
+    'shipping-address-1': 'SAMPLE Street',
+    'shipping-city': 'Lahore',
+    'shipping-province': 'Punjab',
+  })) {
+    await page.locator(`#input-${field}`).fill(value);
+  }
+  await page.locator('[name="payment_method"][value="cod"]').check();
+  await page.locator('#btn-place-order').click();
+  await page.getByRole('button', { name: /Confirm order/ }).click();
 }
 
 async function main() {
@@ -24,28 +40,62 @@ async function main() {
     await first.goto(`${origin}/products/sample-hardening-tee`);
     await first.locator('#btn-add-to-cart').click();
     await openCheckout(first);
-    for (const [field, value] of Object.entries({
-      'customer-name': 'SAMPLE Hardening Browser',
-      'customer-phone': '03001234567',
-      'shipping-address-1': 'SAMPLE Street',
-      'shipping-city': 'Lahore',
-      'shipping-province': 'Punjab',
-    })) {
-      await first.locator(`#input-${field}`).fill(value);
-    }
-    await first.locator('[name="payment_method"][value="cod"]').check();
 
     let committed;
     let submissions = 0;
+    let requestPaused;
+    let releaseRequest;
+    const paused = new Promise(resolve => { requestPaused = resolve; });
+    const resume = new Promise(resolve => { releaseRequest = resolve; });
     await context.route(`${origin}/api/v1/orders`, async route => {
       if (route.request().method() !== 'POST') return route.continue();
       submissions += 1;
+      if (startOver) {
+        if (submissions === 1) {
+          requestPaused();
+          await resume;
+        }
+        return route.continue();
+      }
       const response = await route.fetch();
       if (response.ok()) committed = await response.json();
       await route.abort('failed');
     });
-    await first.locator('#btn-place-order').click();
-    await first.getByRole('button', { name: /Confirm order/ }).click();
+    const place = confirmOrder(first, 'SAMPLE Hardening Browser');
+    if (startOver) {
+      await Promise.all([
+        place,
+        first.waitForRequest(request => request.url() === `${origin}/api/v1/orders` && request.method() === 'POST'),
+      ]);
+      await paused;
+      try {
+        const fresh = await context.newPage();
+        await fresh.goto(`${origin}/products/sample-hardening-tee`);
+        const [recovered] = await Promise.all([
+          fresh.waitForResponse(response => response.url() === `${origin}/api/v1/orders/recover`),
+          openCheckout(fresh),
+        ]);
+        assert.equal(recovered.status(), 404);
+        const [closed] = await Promise.all([
+          fresh.waitForResponse(response => response.url() === `${origin}/api/v1/orders/abandon`),
+          fresh.getByRole('button', { name: 'Start Over With New Details' }).click(),
+        ]);
+        assert.equal(closed.status(), 204);
+        const blocked = first.waitForResponse(response => response.url() === `${origin}/api/v1/orders`);
+        releaseRequest();
+        const rejected = await blocked;
+        assert.equal(rejected.status(), 409);
+        assert.equal((await rejected.json()).detail.code, 'checkout_attempt_closed');
+        await confirmOrder(fresh, 'SAMPLE Browser Updated Details');
+        await fresh.locator('#checkout-access-code').waitFor({ state: 'visible' });
+        assert.equal(submissions, 2);
+        process.stdout.write('PASS: starting over in a fresh tab closed the delayed request and placed edited details once\n');
+      } finally {
+        releaseRequest();
+      }
+      return;
+    }
+    await place;
     await first.locator('#checkout-error-banner').waitFor({ state: 'visible' });
     assert(committed?.id, 'The API must commit before the browser loses the response');
     await first.close();

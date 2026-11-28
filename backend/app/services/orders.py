@@ -30,7 +30,7 @@ from app.models.orders import (
 )
 from app.models.inventory import InventoryBalance
 from app.models.promotions import Coupon
-from app.services.checkout_attempts import fingerprint_order, lock_checkout_attempt
+from app.services.checkout_attempts import fingerprint_order, lock_checkout_attempt, require_open_checkout_attempt
 from app.config import settings
 from app.queries.inventory import get_active_supplier_variant
 from app.queries.reservations import (
@@ -126,6 +126,7 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
                     existing_order.request_fingerprint != fingerprint):
                 raise CheckoutAttemptConflict('Checkout attempt conflicts with an existing submission.')
             return existing_order
+        require_open_checkout_attempt(db, clean_idemp, order_data.checkout_session_hash)
     if not order_data.items:
         raise ValueError("Order must contain at least one item.")
 

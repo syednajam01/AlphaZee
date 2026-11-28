@@ -378,13 +378,13 @@ export async function submitOrder(orderData, idempotencyKey = null) {
     if (pending?.payload && JSON.stringify(pending.payload) !== body) {
       throw new ApiError('A previous checkout may have succeeded. Retry that submission before changing the order.', 409);
     }
-    const key = pending?.key || idempotencyKey || orderData.idempotency_key || newCheckoutKey();
+    // Keep both cookie creation and reservation under the browser-wide lock.
+    const session = await request('/orders/checkout-session', { cache: 'no-store' });
+    const key = pending?.key || idempotencyKey || orderData.idempotency_key || session?.attempt_key || newCheckoutKey();
     const signature = await hashCommand(`${key}:${body}`);
     if (pending?.signature && signature && pending.signature !== signature) {
       throw new ApiError('A previous checkout may have succeeded. Recover that submission before changing the order.', 409);
     }
-    // Keep both cookie creation and reservation under the browser-wide lock.
-    await request('/orders/checkout-session', { cache: 'no-store' });
     savePendingCheckoutAttempt({ key, signature, payload: orderData });
     return key;
   };
@@ -405,7 +405,7 @@ export async function submitOrder(orderData, idempotencyKey = null) {
     return order;
   } catch (error) {
     if (error instanceof ApiError && ([400, 422].includes(error.status) ||
-        (error.status === 409 && (error.data?.detail?.code === 'insufficient_stock' ||
+        (error.status === 409 && (['checkout_attempt_closed', 'insufficient_stock'].includes(error.data?.detail?.code) ||
           error.message.startsWith('Unable to place order: Insufficient stock'))))) {
       clearPendingCheckoutAttempt(effectiveIdemp);
     }
@@ -454,8 +454,11 @@ function savePendingCheckoutAttempt(attempt) {
 }
 
 function clearPendingCheckoutAttempt(key) {
-  memoryPendingCheckout = null;
-  try { globalThis.window?.sessionStorage?.removeItem(PENDING_CHECKOUT_KEY); } catch {}
+  if (memoryPendingCheckout?.key === key) memoryPendingCheckout = null;
+  try {
+    const storage = globalThis.window?.sessionStorage;
+    if (JSON.parse(storage?.getItem(PENDING_CHECKOUT_KEY) || 'null')?.key === key) storage.removeItem(PENDING_CHECKOUT_KEY);
+  } catch {}
   try {
     const storage = globalThis.window?.localStorage;
     if (JSON.parse(storage?.getItem(SHARED_CHECKOUT_KEY) || 'null')?.key === key) storage.removeItem(SHARED_CHECKOUT_KEY);
@@ -465,12 +468,26 @@ function clearPendingCheckoutAttempt(key) {
 export async function recoverPendingOrder() {
   const attempt = getPendingCheckoutAttempt();
   if (!attempt) return null;
-  if (attempt.payload) return submitOrder(attempt.payload, attempt.key);
   const order = await request('/orders/recover', {
     method: 'POST', headers: { 'Idempotency-Key': attempt.key },
   });
   clearPendingCheckoutAttempt(attempt.key);
   return order;
+}
+
+export async function abandonPendingOrder(attemptKey) {
+  const abandon = async () => {
+    if (getPendingCheckoutAttempt()?.key !== attemptKey) {
+      throw new ApiError('The previous checkout changed. Check its status before placing another order.');
+    }
+    const order = await request('/orders/abandon', {
+      method: 'POST', headers: { 'Idempotency-Key': attemptKey },
+    });
+    clearPendingCheckoutAttempt(attemptKey);
+    return order;
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(PENDING_CHECKOUT_KEY, abandon) : abandon();
 }
 
 /**

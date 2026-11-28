@@ -16,19 +16,24 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.dependencies.checkout import require_checkout_enabled
 from app.dependencies.auth import require_trusted_origin
 from app.services.checkout_attempts import (
-    checkout_session_hash, lock_checkout_attempt, mint_checkout_session, require_checkout_session,
+    CheckoutAttemptClosed, checkout_session_hash, lock_checkout_attempt, mint_checkout_session,
+    record_checkout_abandonment, require_checkout_session,
 )
 from app.models.orders import Order, PaymentReceipt
 from app.config import settings
 from app.services.payment_evidence import MAX_EVIDENCE_BYTES, payment_evidence_response, store_payment_evidence
 from app.models.catalog import Variant
-from app.services.order_access import exchange_access_code, issue_checkout_access, require_order_access, set_order_session_cookie
+from app.services.order_access import (
+    consume_checkout_abandonment, exchange_access_code, issue_checkout_access,
+    require_order_access, set_order_session_cookie,
+)
 from app.queries.reservations import InsufficientStockError
 from app.schemas.catalog import CurrencyAmount
 from app.schemas.orders import (
@@ -241,6 +246,15 @@ def create_customer_order(
     except CheckoutAttemptConflict as err:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(err)) from err
+    except CheckoutAttemptClosed as err:
+        db.rollback()
+        raise HTTPException(409, {'code': 'checkout_attempt_closed', 'message': str(err)}) from err
+    except IntegrityError as err:
+        db.rollback()
+        if getattr(getattr(err.orig, 'diag', None), 'constraint_name', None) != 'guard_checkout_attempt_insert':
+            raise
+        raise HTTPException(409, {'code': 'checkout_attempt_closed',
+                                  'message': 'This checkout attempt has ended. Start a new order.'}) from err
     except InsufficientStockError as err:
         db.rollback()
         raise HTTPException(
@@ -272,6 +286,36 @@ def recover_checkout(
                                         Order.checkout_session_hash == checkout_session_hash(checkout_token)))
     if order is None:
         raise HTTPException(404, 'No order has been confirmed for this checkout yet.')
+    return _confirm_recovered_checkout(db, response, order, checkout_token)
+
+
+@router.post('/abandon', response_model=OrderCreateResponseSchema, responses={204: {'description': 'Attempt closed'}},
+             dependencies=[Depends(require_checkout_enabled), Depends(require_trusted_origin)])
+def abandon_checkout(
+    request: Request,
+    response: Response,
+    idempotency_key: str = Header(..., alias='Idempotency-Key', min_length=16, max_length=64,
+                                  pattern=r'^[A-Za-z0-9_-]+$'),
+    checkout_token: str = Depends(require_checkout_session),
+    db: Session = Depends(get_db),
+) -> OrderCreateResponseSchema | Response:
+    consume_checkout_abandonment(db, request)
+    lock_checkout_attempt(db, idempotency_key)
+    session_hash = checkout_session_hash(checkout_token)
+    order = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key))
+    if order is not None:
+        if order.checkout_session_hash != session_hash:
+            raise HTTPException(409, 'This checkout attempt belongs to another session.')
+        return _confirm_recovered_checkout(db, response, order, checkout_token)
+    try:
+        record_checkout_abandonment(db, idempotency_key, session_hash)
+    except CheckoutAttemptClosed as err:
+        raise HTTPException(409, str(err)) from err
+    db.commit()
+    return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+
+
+def _confirm_recovered_checkout(db, response, order, checkout_token) -> OrderCreateResponseSchema:
     access_code, session_token = issue_checkout_access(db, order, checkout_token)
     result = OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
     db.commit()

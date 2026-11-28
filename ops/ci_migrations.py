@@ -1,16 +1,62 @@
 """Migration checks use only newly allocated loopback PostgreSQL databases."""
 import os
+from hashlib import sha256
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+from time import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from app.services.checkout_attempts import prune_checkout_abandonments
+
+
+def verify_checkout_guard(engine):
+    session_hash = 'a' * 64
+
+    def key(issued_at):
+        prefix = f'chk2_{issued_at}_{secrets.token_hex(11)}'
+        tag = sha256(f'{session_hash}:{prefix}'.encode()).hexdigest()[:24]
+        return f'{prefix}_{tag}'
+
+    fresh, abandoned, expired = key(int(time())), key(int(time())), key(int(time()) - 86_401)
+    insert_order = text("""
+        INSERT INTO orders (order_number, customer_name, customer_phone, shipping_address_line1,
+            shipping_city, shipping_province, payment_method, subtotal_minor, total_minor,
+            idempotency_key, checkout_session_hash)
+        VALUES (:number, 'SAMPLE', '03001234567', 'SAMPLE Street', 'Lahore', 'Punjab',
+            'cod', 100, 100, :key, :session_hash)
+    """)
+    with engine.connect() as connection:
+        connection.execute(text("""
+            INSERT INTO abandoned_checkout_attempts (key, session_hash, expires_at)
+            VALUES (:key, :session_hash, now() + interval '1 day')
+        """), {'key': abandoned, 'session_hash': session_hash})
+        connection.execute(insert_order, {'number': 'SAMPLE-FRESH', 'key': fresh, 'session_hash': session_hash})
+        for candidate, candidate_session in ((abandoned, session_hash), (expired, session_hash), (fresh, 'b' * 64)):
+            try:
+                with connection.begin_nested():
+                    connection.execute(insert_order,
+                        {'number': 'SAMPLE-BLOCKED', 'key': candidate, 'session_hash': candidate_session})
+            except IntegrityError as error:
+                assert error.orig.diag.constraint_name == 'guard_checkout_attempt_insert'
+            else:
+                raise AssertionError('The database accepted a closed or foreign checkout attempt')
+        connection.execute(text("""
+            INSERT INTO abandoned_checkout_attempts (key, session_hash, expires_at)
+            VALUES (:key, :session_hash, now() - interval '1 minute')
+        """), {'key': expired, 'session_hash': session_hash})
+        with Session(bind=connection) as db:
+            prune_checkout_abandonments(db, batch_size=1)
+        assert connection.execute(text("SELECT key FROM abandoned_checkout_attempts")).scalars().all() == [abandoned]
+    print('PASS: migrated database fences abandoned, expired and cross-session order inserts')
 
 
 def main():
@@ -36,6 +82,7 @@ def main():
         engine = create_engine(target)
         with engine.connect() as connection:
             assert connection.scalar(text('SELECT version_num FROM alembic_version')) == heads[0]
+        verify_checkout_guard(engine)
         engine.dispose()
         # Reversible vendor/finance upgrade path, never a production downgrade.
         migrate('downgrade', '6e4a2b8d0c1f')

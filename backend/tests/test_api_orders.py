@@ -87,6 +87,38 @@ def test_checkout_replay_checks_payload_and_session(client, db_session):
     assert get_inventory_summary(db_session, item['sv'].id).held == 1
 
 
+def test_starting_over_fences_delayed_submission_and_reuses_a_committed_order(client, db_session):
+    item = _create_catalog_item(db_session, on_hand=2)
+    payload = {
+        'customer_name': 'SAMPLE Delayed Buyer', 'customer_phone': '03001234567',
+        'shipping_address_line1': 'SAMPLE Street 1', 'shipping_city': 'Lahore',
+        'shipping_province': 'Punjab', 'payment_method': 'cod',
+        'items': [{'variant_id': item['variant'].id, 'quantity': 1}],
+    }
+    old = client.get('/api/v1/orders/checkout-session').json()['attempt_key']
+    headers = {'Origin': 'http://localhost:3000', 'Idempotency-Key': old}
+    assert client.post('/api/v1/orders/abandon', headers=headers).status_code == 204
+    assert client.post('/api/v1/orders/abandon', headers=headers).status_code == 204
+    blocked = client.post('/api/v1/orders', json=payload, headers=headers)
+    assert blocked.status_code == 409
+    assert blocked.json()['detail']['code'] == 'checkout_attempt_closed'
+    assert get_inventory_summary(db_session, item['sv'].id).held == 0
+
+    client.cookies.clear()
+    client.get('/api/v1/orders/checkout-session')
+    assert client.post('/api/v1/orders', json=payload, headers=headers).status_code == 409
+    assert client.post('/api/v1/orders/abandon', headers=headers).status_code == 409
+
+    replacement = client.get('/api/v1/orders/checkout-session').json()['attempt_key']
+    headers['Idempotency-Key'] = replacement
+    placed = client.post('/api/v1/orders', json={**payload, 'customer_name': 'SAMPLE New Details'}, headers=headers)
+    assert placed.status_code == 201
+    resolved = client.post('/api/v1/orders/abandon', headers=headers)
+    assert resolved.status_code == 200
+    assert resolved.json()['id'] == placed.json()['id']
+    assert get_inventory_summary(db_session, item['sv'].id).held == 1
+
+
 def test_second_line_failure_rolls_back_order_and_holds(client, db_session):
     available = _create_catalog_item(db_session, on_hand=1)
     unavailable = _create_catalog_item(db_session, on_hand=0)

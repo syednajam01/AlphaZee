@@ -5,7 +5,7 @@ import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
 import { storeConfig } from '../data/store-config.js';
 import { formatPkr } from '../utils/money.js';
 import { escapeHtml, createSafeImageElement } from '../utils/dom.js';
-import { fetchCheckoutQuote, submitOrder, uploadReceiptFile, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
+import { abandonPendingOrder, fetchCheckoutQuote, submitOrder, uploadReceiptFile, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
 import { getStoredUtmParams } from '../utils/utm.js';
 
 export function createCheckoutView(onClose) {
@@ -39,6 +39,10 @@ export function createCheckoutView(onClose) {
       <div id="checkout-body-content" class="checkout-body">
         <!-- Error Banner Container -->
         <div id="checkout-error-banner" role="alert" aria-live="assertive" class="checkout-error-banner" style="display: none;"></div>
+        <div id="checkout-pending-actions" hidden>
+          <button type="button" class="btn btn-secondary" id="checkout-retry-previous" hidden>Retry Previous Order</button>
+          <button type="button" class="btn btn-secondary" id="checkout-start-over" hidden>Start Over With New Details</button>
+        </div>
 
         <form id="checkout-form" class="checkout-layout-grid" novalidate>
           <!-- Left Column: Shipping & Payment (approx 58%) -->
@@ -555,6 +559,7 @@ export function createCheckoutView(onClose) {
       placeBtn.textContent = 'Place Order';
       errorBanner.textContent = err.message || 'Failed to place order. Please check your details and try again.';
       errorBanner.style.display = 'block';
+      updatePendingActions();
     }
   });
 
@@ -750,6 +755,56 @@ export function createCheckoutView(onClose) {
   }
 
   let recovering = false;
+
+  function updatePendingActions() {
+    const pending = getPendingCheckoutAttempt();
+    const actions = modal.querySelector('#checkout-pending-actions');
+    if (!actions) return;
+    const retry = actions.querySelector('#checkout-retry-previous');
+    const abandon = actions.querySelector('#checkout-start-over');
+    retry.hidden = !pending?.payload;
+    abandon.hidden = !pending?.key?.startsWith('chk2_');
+    retry.disabled = recovering;
+    abandon.disabled = recovering;
+    actions.hidden = retry.hidden && abandon.hidden;
+  }
+
+  async function resolvePreviousOrder(resolve, progress) {
+    const pending = getPendingCheckoutAttempt();
+    if (!pending || recovering || modal.hidden) return;
+    recovering = true;
+    const errorBanner = modal.querySelector('#checkout-error-banner');
+    modal.querySelector('#btn-place-order').disabled = true;
+    errorBanner.textContent = progress;
+    errorBanner.style.display = 'block';
+    updatePendingActions();
+    try {
+      const order = await resolve(pending);
+      if (modal.hidden) return;
+      if (order) {
+        const currentItems = cart.getState().items.map(i => [i.variant_id, i.quantity]).sort();
+        const originalLines = (order.lines || []).filter(i => i.fulfillment_kind !== 'replacement');
+        const submittedItems = (pending.payload?.items || originalLines).map(i => [i.variant_id, i.quantity]).sort();
+        if (JSON.stringify(currentItems) === JSON.stringify(submittedItems)) cart.clear();
+        appliedCoupon = null;
+        renderOrderConfirmation(order);
+      } else {
+        confirmedQuote = null;
+        errorBanner.textContent = 'Your previous attempt is closed. You can now edit the details and place a new order.';
+      }
+    } catch (error) {
+      errorBanner.textContent = error.message;
+    } finally {
+      recovering = false;
+      if (modal.querySelector('#btn-place-order')) renderCartState(cart.getState());
+      updatePendingActions();
+    }
+  }
+
+  modal.querySelector('#checkout-retry-previous').addEventListener('click', () =>
+    resolvePreviousOrder(pending => submitOrder(pending.payload, pending.key), 'Retrying your previous order…'));
+  modal.querySelector('#checkout-start-over').addEventListener('click', () =>
+    resolvePreviousOrder(pending => abandonPendingOrder(pending.key), 'Checking whether the previous attempt can be closed…'));
   function open() {
     if (savedCheckoutContent) {
       modal.querySelector('#checkout-body-content').replaceChildren(...savedCheckoutContent);
@@ -763,30 +818,10 @@ export function createCheckoutView(onClose) {
     overlay.open();
     cart.reconcileWithApi();
     renderCartState(cart.getState());
-    capabilities.refresh().then(async () => {
-      if (modal.hidden || !capabilities.getState().checkoutEnabled || !getPendingCheckoutAttempt() || recovering) return;
-      recovering = true;
-      modal.querySelector('#btn-place-order').disabled = true;
-      const errorBanner = modal.querySelector('#checkout-error-banner');
-      errorBanner.textContent = 'Checking your previous order submission...';
-      errorBanner.style.display = 'block';
-      try {
-        const pending = getPendingCheckoutAttempt();
-        const order = await recoverPendingOrder();
-        if (modal.hidden || !order) return;
-        const currentItems = cart.getState().items.map(i => [i.variant_id, i.quantity]).sort();
-        const originalLines = (order.lines || []).filter(i => i.fulfillment_kind !== 'replacement');
-        const submittedItems = (pending.payload?.items || originalLines).map(i => [i.variant_id, i.quantity]).sort();
-        if (JSON.stringify(currentItems) === JSON.stringify(submittedItems)) cart.clear();
-        appliedCoupon = null;
-        renderOrderConfirmation(order);
-      } catch (error) {
-        errorBanner.textContent = `Previous submission could not be confirmed: ${error.message}`;
-        errorBanner.style.display = 'block';
-        renderCartState(cart.getState());
-      } finally {
-        recovering = false;
-      }
+    updatePendingActions();
+    capabilities.refresh().then(() => {
+      if (!capabilities.getState().checkoutEnabled) return;
+      return resolvePreviousOrder(recoverPendingOrder, 'Checking your previous order submission…');
     });
   }
 

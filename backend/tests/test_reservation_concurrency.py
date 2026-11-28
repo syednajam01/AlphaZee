@@ -37,6 +37,12 @@ from app.queries.reservations import (
     get_inventory_summary,
 )
 from app.services.orders import CreateOrderDTO, OrderItemDTO, place_order
+from app.services.checkout_attempts import (
+    CheckoutAttemptClosed, checkout_session_hash, lock_checkout_attempt, mint_checkout_session,
+    record_checkout_abandonment,
+)
+from starlette.requests import Request
+from starlette.responses import Response
 
 
 def _setup_conc_item(engine, on_hand: int = 1):
@@ -371,6 +377,50 @@ def test_connection_loss_before_checkout_commit_leaves_no_order_or_stock_hold(te
         retry.commit()
         assert place_order(retry, dto).id == order_id
         assert get_inventory_summary(retry, item['sv_id']).held == 1
+
+
+@pytest.mark.parametrize('abandon_first', [True, False])
+def test_start_over_and_order_placement_serialize_on_the_same_key(test_engine, abandon_first):
+    item = _setup_conc_item(test_engine)
+    response = Response()
+    key = mint_checkout_session(Request({'type': 'http', 'headers': []}), response)['attempt_key']
+    session_hash = checkout_session_hash(response.headers['set-cookie'].split(';', 1)[0].split('=', 1)[1])
+    dto = CreateOrderDTO(
+        customer_name='SAMPLE Resolution Race', customer_phone='03001234567',
+        shipping_address_line1='SAMPLE Street', shipping_city='Lahore',
+        shipping_province='Punjab', payment_method='cod',
+        items=[OrderItemDTO(variant_id=item['variant_id'], quantity=1)],
+        idempotency_key=key, checkout_session_hash=session_hash,
+    )
+    started = threading.Event()
+
+    def abandon(db):
+        lock_checkout_attempt(db, key)
+        order = db.scalar(select(Order).where(Order.idempotency_key == key))
+        if order is not None:
+            return order.id
+        record_checkout_abandonment(db, key, session_hash)
+        return None
+
+    def competing_action():
+        with Session(test_engine) as contender:
+            started.set()
+            if abandon_first:
+                with pytest.raises(CheckoutAttemptClosed):
+                    place_order(contender, dto)
+                return None
+            return abandon(contender)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+        with Session(test_engine) as first:
+            expected = abandon(first) if abandon_first else place_order(first, dto).id
+            second = worker.submit(competing_action)
+            assert started.wait(10)
+            first.commit()
+        assert second.result(timeout=10) == expected
+
+    with Session(test_engine) as verify:
+        assert get_inventory_summary(verify, item['sv_id']).held == (0 if abandon_first else 1)
 
 
 def test_simultaneous_duplicate_uses_coupon_once(test_engine):

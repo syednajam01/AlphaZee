@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.database import SessionLocal
+from app.services.checkout_attempts import prune_checkout_abandonments
 from app.services.order_access import prune_order_access
 from app.services.orders import mark_expired_bank_orders_for_review
 
@@ -21,7 +22,9 @@ def run_maintenance_batch():
         db.execute(text("SET LOCAL statement_timeout = '5s'"))
         if not db.scalar(text('SELECT pg_try_advisory_xact_lock(1774085315, 2019863597)')):
             return
-        prune_order_access(db, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        prune_order_access(db, now)
+        prune_checkout_abandonments(db)
         mark_expired_bank_orders_for_review(db, limit=100)
 
 

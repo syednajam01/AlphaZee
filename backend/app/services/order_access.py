@@ -94,10 +94,18 @@ def prune_order_access(db: Session, now: datetime, batch_size: int = 250) -> Non
 
 def consume_access_attempt(db: Session, request: Request, order_number: str) -> None:
     """Persist failures independently of authentication, including unknown orders."""
+    _consume_attempts(db, ((f'ip:{client_address(request)}', 30),
+                           (f'order:{order_number.strip().upper()}', 10)))
+
+
+def consume_checkout_abandonment(db: Session, request: Request) -> None:
+    _consume_attempts(db, ((f'checkout-abandon:{client_address(request)}', 12),))
+
+
+def _consume_attempts(db: Session, scopes: tuple[tuple[str, int], ...]) -> None:
     now = _now()
     cutoff = now - timedelta(minutes=15)
-    for scope, limit in ((f'ip:{client_address(request)}', 30),
-                         (f'order:{order_number.strip().upper()}', 10)):
+    for scope, limit in scopes:
         expired = OrderAccessAttempt.window_started_at <= cutoff
         stmt = insert(OrderAccessAttempt).values(key_hash=_hash(scope), window_started_at=now, attempts=1)
         count = db.scalar(stmt.on_conflict_do_update(index_elements=['key_hash'], set_={

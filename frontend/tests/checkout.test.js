@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { cart } from '../src/utils/cart.js';
-import { submitOrder, recoverPendingOrder, getPendingCheckoutAttempt, uploadReceipt, fetchOrderStatus, ApiError } from '../src/utils/api.js';
+import { abandonPendingOrder, submitOrder, recoverPendingOrder, getPendingCheckoutAttempt, uploadReceipt, fetchOrderStatus, ApiError } from '../src/utils/api.js';
 
 describe('Storefront Order API Client & Checkout Cart State', () => {
   let originalFetch;
@@ -28,11 +28,31 @@ describe('Storefront Order API Client & Checkout Cart State', () => {
     await assert.rejects(submitOrder(payload), /Connection lost/);
     assert.equal(getPendingCheckoutAttempt()?.payload.customer_name, 'SAMPLE Buyer');
     await assert.rejects(submitOrder({ ...payload, customer_name: 'Changed Buyer' }), /previous checkout/i);
-    const recovered = await recoverPendingOrder();
+    const recovered = await submitOrder(payload);
     assert.equal(recovered.id, 'SAMPLE-order-1');
     assert.equal(submissions.length, 2);
     assert.equal(submissions[0].key, submissions[1].key);
     assert.equal(submissions[0].body, submissions[1].body);
+    assert.equal(getPendingCheckoutAttempt(), null);
+  });
+
+  it('keeps an ambiguous checkout pending until the server acknowledges abandonment', async () => {
+    const key = `chk2_1795849762_${'a'.repeat(22)}_${'b'.repeat(24)}`;
+    let acknowledge = false;
+    global.fetch = async (url, options) => {
+      if (url.endsWith('/checkout-session')) return { ok: true, json: async () => ({ attempt_key: key }) };
+      assert.equal(options.headers['Idempotency-Key'], key);
+      if (url.endsWith('/abandon')) {
+        assert.equal(options.body, undefined);
+        if (acknowledge) return { ok: true, status: 204 };
+      }
+      throw new Error('Connection lost');
+    };
+    await assert.rejects(submitOrder({ customer_name: 'SAMPLE Buyer', items: [] }), /Connection lost/);
+    await assert.rejects(abandonPendingOrder(key), /Connection lost/);
+    assert.equal(getPendingCheckoutAttempt()?.key, key);
+    acknowledge = true;
+    assert.equal(await abandonPendingOrder(key), null);
     assert.equal(getPendingCheckoutAttempt(), null);
   });
 
