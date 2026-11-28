@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMockElement } from './helpers/dom.js';
 import { collectVariant, mountCatalogSection } from '../src/components/admin/CatalogWorkspace.js';
-import { fetchOwnerSession, uploadOwnerMedia } from '../src/utils/api.js';
+import { fetchOwnerSession, uploadCatalogMedia, uploadOwnerMedia } from '../src/utils/api.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 30));
 function install() {
@@ -116,6 +116,41 @@ test('upload progress represents transport and resolves only on server acceptanc
   assert.equal((await promise).id, 'sample-media');
   const canceled = uploadOwnerMedia(new Blob(['SAMPLE']), { onProgress() {}, signal: controller.signal });
   controller.abort(); await assert.rejects(canceled, { name: 'AbortError' });
+});
+
+test('direct upload resumes the same session and sends only missing blocks to Azure', async () => {
+  const saved = new Map(), staged = [], ids = [], sizes = [];
+  globalThis.window = { localStorage: {
+    getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
+  } };
+  globalThis.fetch = async (url, options) => {
+    if (options.method === 'PUT') {
+      assert.equal(options.credentials, 'omit');
+      assert.equal(url.hostname, 'storage.invalid');
+      staged.push(atob(url.searchParams.get('blockid')));
+      sizes.push(options.body.size);
+      return { ok: true };
+    }
+    if (url.endsWith('/complete')) {
+      return { ok: true, status: 200, json: async () => ({ state: 'ready', asset: { id: ids[0] } }) };
+    }
+    const payload = JSON.parse(options.body);
+    ids.push(payload.upload_id);
+    assert.equal(payload.size, 5);
+    return { ok: true, status: 200, json: async () => ({
+      state: 'uploading', url: 'https://storage.invalid/object?sig=sample', block_size: 3, staged_blocks: [...staged],
+    }) };
+  };
+  const file = new File(['abcde'], 'sample.mov', { lastModified: 1 });
+  const controller = new AbortController();
+  await assert.rejects(uploadCatalogMedia(file, {
+    signal: controller.signal, onProgress: () => controller.abort(),
+  }), { name: 'AbortError' });
+  assert.equal((await uploadCatalogMedia(file)).id, ids[0]);
+  assert.deepEqual(ids, [ids[0], ids[0]]);
+  assert.deepEqual(staged, ['00000000', '00000001']);
+  assert.deepEqual(sizes, [3, 2]);
+  assert.equal(saved.size, 0);
 });
 
 test('color-first variant builder groups variants by color and generates size variants with batch pricing', async () => {

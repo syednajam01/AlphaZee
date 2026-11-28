@@ -139,7 +139,7 @@ async function request(endpoint, options = {}) {
     }
 
     const data = res.status === 204 ? null : await res.json();
-    if (!['GET','HEAD','OPTIONS'].includes(method) && (/^\/admin\/(products|collections|media|suppliers|inventory)(\/|$)/.test(endpoint)
+    if (!['GET','HEAD','OPTIONS'].includes(method) && !endpoint.startsWith('/admin/media/uploads') && (/^\/admin\/(products|collections|media|suppliers|inventory)(\/|$)/.test(endpoint)
       || /^\/vendor\/stock\/\d+\/(count|shortage)$/.test(endpoint))) {
       try { window.localStorage?.setItem('alphazee_catalog_changed', `${Date.now()}-${Math.random()}`); } catch {}
       if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('alphazee:catalog-change'));
@@ -201,6 +201,80 @@ export function reorderAdminHeroSlides(payload) { return ownerCatalogWrite('/adm
 export function deleteAdminHeroSlide(id, expectedVersion) { return ownerCatalogWrite(`/admin/media/hero/slides/${encodeURIComponent(id)}/delete`, { expected_version: expectedVersion }); }
 
 // Let the browser set multipart boundaries; transport completion still awaits server acceptance.
+export async function uploadCatalogMedia(file, { signal, onProgress, onProcessing } = {}) {
+  if (!globalThis.crypto?.randomUUID) return uploadOwnerMedia(file, { signal, onProgress });
+  const storageKey = `alphazee.media-upload:${JSON.stringify([file.name, file.size, file.lastModified])}`;
+  const newId = () => crypto.randomUUID().replaceAll('-', '');
+  let uploadId;
+  try { uploadId = window.localStorage.getItem(storageKey); } catch {}
+  if (!/^[a-f0-9]{32}$/.test(uploadId ?? '')) uploadId = newId();
+  const save = id => {
+    try {
+      if (id) window.localStorage.setItem(storageKey, id);
+      else window.localStorage.removeItem(storageKey);
+    } catch {}
+  };
+  const begin = () => request('/admin/media/uploads', {
+    method: 'POST', signal, body: JSON.stringify({ upload_id: uploadId, filename: file.name, size: file.size }),
+  });
+  const wait = async milliseconds => {
+    await new Promise(resolve => setTimeout(resolve, milliseconds));
+    signal?.throwIfAborted();
+  };
+  save(uploadId);
+  let session;
+  try {
+    session = await begin();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.status === 404) {
+      save(null);
+      return uploadOwnerMedia(file, { signal, onProgress });
+    }
+    if (error.status !== 410 && error.status !== 409) throw error;
+    uploadId = newId();
+    save(uploadId);
+    session = await begin();
+  }
+  const endpoint = `/admin/media/uploads/${uploadId}`;
+  if (session.state === 'uploading') {
+    const staged = new Set(session.staged_blocks);
+    for (let offset = 0, index = 0; offset < file.size; offset += session.block_size, index++) {
+      signal?.throwIfAborted();
+      const blockId = index.toString(16).padStart(8, '0');
+      const end = Math.min(offset + session.block_size, file.size);
+      if (!staged.has(blockId)) {
+        const block = file.slice(offset, end);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const url = new URL(session.url);
+            url.searchParams.set('comp', 'block');
+            url.searchParams.set('blockid', btoa(blockId));
+            const result = await fetch(url, { method: 'PUT', body: block, signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+            if (!result.ok) throw new ApiError('Azure rejected this upload block', result.status);
+            break;
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (attempt === 2) throw new ApiError('Upload interrupted. Retry to resume from the saved blocks.');
+            if (error.status === 403) session = await begin();
+            await wait(500 * 2 ** attempt);
+          }
+        }
+      }
+      onProgress?.(Math.round(end / file.size * 100));
+    }
+    session = await request(`${endpoint}/complete`, { method: 'POST', signal });
+  }
+  while (session.state === 'queued' || session.state === 'processing') {
+    onProcessing?.();
+    await wait(2000);
+    session = await request(endpoint, { signal, cache: 'no-store' });
+  }
+  save(null);
+  if (session.state !== 'ready' || !session.asset?.id) throw new ApiError(session.failure_reason || 'Media processing failed');
+  return session.asset;
+}
+
 export function uploadOwnerMedia(file, { signal, onProgress } = {}) {
   const body = new FormData();
   body.append('file', file);

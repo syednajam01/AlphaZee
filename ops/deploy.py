@@ -182,11 +182,22 @@ class Deployer:
             if not {(self.config['volumes'][key], target) for key, target in expected} <= mounts:
                 raise DeploymentError('Existing container mounts do not match the recorded volume identities')
 
-    def override(self, directory, api, web):
+    def override(self, directory, api, web, catalog_worker=False):
         path = Path(directory) / 'images.json'
-        atomic_json(path, {'services': {'api': {'image': api}, 'migrate': {'image': api}, 'web': {'image': web}},
+        services = {'api': {'image': api}, 'migrate': {'image': api}, 'web': {'image': web}}
+        if catalog_worker:
+            services['api']['environment'] = {'CATALOG_UPLOAD_ENABLED': 'true'}
+            services['catalog-worker'] = {'image': api}
+        atomic_json(path, {'services': services,
                            'volumes': {key: {'name': value, 'external': True} for key, value in self.config['volumes'].items()}})
         return path
+
+    def running_catalog_worker(self):
+        container = run(['docker', 'ps', '-q', '--filter', f"label=com.docker.compose.project={self.config['project']}",
+                         '--filter', 'label=com.docker.compose.service=catalog-worker'])
+        if container and not re.fullmatch(r'[0-9a-f]{12,64}', container):
+            raise DeploymentError('Expected at most one catalog upload worker.')
+        return container
 
     def snapshot_environment(self, directory):
         path = Path(directory) / '.env.snapshot'
@@ -295,8 +306,11 @@ class Deployer:
         if online_backup:
             self.capture_online_backup(directory, mount)
         else:
-            self.live('stop', '--timeout', '60', 'api')
+            worker = self.running_catalog_worker()
+            if worker:
+                run(['docker', 'stop', '--time', '60', worker])
             try:
+                self.live('stop', '--timeout', '60', 'api')
                 with (directory / 'database.dump').open('wb') as stream:
                     self.live('exec', '-T', 'db', 'sh', '-c',
                               'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc', output=stream)
@@ -306,6 +320,9 @@ class Deployer:
                     self.live('start', 'api')
                 except DeploymentError:
                     self.live('up', '-d', '--no-deps', 'api')
+                finally:
+                    if worker:
+                        run(['docker', 'start', worker])
         with (directory / 'database.dump').open('rb') as stream:
             self.live('exec', '-T', 'db', 'pg_restore', '--list', stdin=stream)
         # Resume customer traffic before uploading the captured, consistent snapshot.
@@ -380,7 +397,11 @@ class Deployer:
         raise DeploymentError(f'HTTPS smoke checks failed: {last}') from last
 
     def activate(self, release):
-        for service in ('api', 'web'):
+        worker = self.running_catalog_worker()
+        if worker:
+            run(['docker', 'stop', '--time', '60', worker])
+        services = ('catalog-worker', 'api', 'web') if release.get('catalog_worker') else ('api', 'web')
+        for service in services:
             self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '120', service,
                          env_file=release['env_file'])
         self.smoke(release)
@@ -427,13 +448,14 @@ class Deployer:
             raise DeploymentError('Candidate must have one migration head')
         if head != target_head and target_head not in manifest['backward_compatible_heads']:
             raise DeploymentError('New migration requires an explicit reviewed backward-compatible head in ops/migration-policy.json')
-        files = [str(directory / 'compose.prod.yml'), str(self.override(directory, manifest['api'], manifest['web']))]
+        catalog_worker = self.config.get('catalog_upload_worker_enabled') is True
+        files = [str(directory / 'compose.prod.yml'), str(self.override(directory, manifest['api'], manifest['web'], catalog_worker))]
         environment = self.snapshot_environment(directory)
         self.compose(files, 'config', '--quiet', env_file=environment['env_file'])
         backup = self.backup(manifest['sha'])
         # run always creates a new container; never reuse a stale completed migrate job.
         self.compose(files, *migration_args(), env_file=environment['env_file'])
-        release = dict(manifest, head=target_head, files=files, backup=backup, **environment)
+        release = dict(manifest, head=target_head, files=files, backup=backup, catalog_worker=catalog_worker, **environment)
         try:
             self.activate(release)
         except DeploymentError:

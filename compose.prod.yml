@@ -31,6 +31,9 @@ services:
         SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
         TRUSTED_REVERSE_PROXY_HOST: web
         PRODUCTION_MAINTENANCE_ENABLED: "true"
+        CATALOG_UPLOAD_ACCOUNT: ${CATALOG_UPLOAD_ACCOUNT:-}
+        CATALOG_UPLOAD_CONTAINER: ${CATALOG_UPLOAD_CONTAINER:-catalog-originals}
+        CATALOG_ORIGINAL_RETENTION_HOURS: ${CATALOG_ORIGINAL_RETENTION_HOURS:-48}
         BANK_NAME: ${BANK_NAME:-}
         BANK_ACCOUNT_TITLE: ${BANK_ACCOUNT_TITLE:-}
         BANK_ACCOUNT_NUMBER: ${BANK_ACCOUNT_NUMBER:-}
@@ -76,6 +79,30 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+
+  catalog-worker:
+    profiles: [catalog-media]
+    image: alphazee-api:${IMAGE_TAG:-local}
+    build: ./backend
+    environment:
+      <<: *api_environment
+      DATABASE_URL: ${RUNTIME_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL using the db service hostname}}
+      PRODUCTION_MAINTENANCE_ENABLED: "false"
+    command: ["python", "-m", "scripts.process_catalog_uploads"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/alphazee-catalog-worker-ready"]
+      interval: 5s
+      timeout: 2s
+      retries: 8
+      start_period: 15s
+    volumes:
+      - catalog_media:/var/lib/alphazee/catalog-media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: 1500m
+    cpus: 1.5
 
 volumes:
   pgdata:

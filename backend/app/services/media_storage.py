@@ -9,7 +9,8 @@ import shutil
 import subprocess
 import uuid
 import warnings
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+from io import BytesIO
 
 Image.MAX_IMAGE_PIXELS = 250_000_000
 
@@ -171,14 +172,18 @@ def ensure_image_variant(key, variant):
         raise CatalogError('variant_generation_failed', f'Could not generate image variant: {e}', 500) from e
 
 
-def generate_all_variants(key):
+def generate_all_variants(key, *, required=False):
     ext = Path(key).suffix.lower()
     if ext in ('.jpg', '.jpeg', '.png', '.webp'):
         for variant in VARIANT_SPECS:
             try:
-                ensure_image_variant(key, variant)
+                path = ensure_image_variant(key, variant)
+                if required:
+                    with Image.open(path) as rendition:
+                        rendition.load()
             except Exception:
-                pass
+                if required:
+                    raise
 
 
 def delete_variants(key):
@@ -257,7 +262,7 @@ def _probe(command, timeout):
         raise CatalogError('invalid_video', 'The video could not be decoded. Try exporting a fresh copy from Photos.') from None
 
 
-def validate(path: Path, kind, extension):
+def validate(path: Path, kind, extension, *, optimize=False):
     content_type, expected = TYPES[extension]
     try:
         if kind == 'image':
@@ -274,11 +279,23 @@ def validate(path: Path, kind, extension):
                     # Saving a single frame below discards alternate frames and animation.
                     image.load()
                     clean = ImageOps.exif_transpose(image)
-                    if max(clean.width, clean.height) > MAX_WEB_DIM:
-                        clean.thumbnail((MAX_WEB_DIM, MAX_WEB_DIM), Image.Resampling.LANCZOS)
+                    max_dim = 2560 if optimize else MAX_WEB_DIM
+                    if max(clean.width, clean.height) > max_dim:
+                        clean.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
                     width, height = clean.size
 
-                    if detected_format == 'PNG':
+                    if optimize:
+                        mode = 'RGBA' if ('A' in clean.getbands() or 'transparency' in clean.info) else 'RGB'
+                        profile = clean.info.get('icc_profile')
+                        if profile:
+                            if clean.mode in ('P', 'LA', 'L', '1'):
+                                clean = clean.convert(mode)
+                            clean = ImageCms.profileToProfile(clean, BytesIO(profile), ImageCms.createProfile('sRGB'), outputMode=mode)
+                        else:
+                            clean = clean.convert(mode)
+                        save_format, out_extension, out_content_type = 'WEBP', '.webp', 'image/webp'
+                        save_kwargs = {'quality': 83, 'method': 6}
+                    elif detected_format == 'PNG':
                         if clean.mode not in ('RGB', 'RGBA'):
                             clean = clean.convert('RGBA' if 'transparency' in clean.info else 'RGB')
                         save_format = 'PNG'
@@ -303,6 +320,9 @@ def validate(path: Path, kind, extension):
                     normalized = path.with_suffix('.clean')
                     try:
                         clean.save(normalized, format=save_format, **save_kwargs)
+                        if optimize:
+                            with Image.open(normalized) as rendition:
+                                rendition.load()
                         if normalized.stat().st_size > IMAGE_LIMIT:
                             raise CatalogError('media_too_large', f'Validated image exceeds {IMAGE_LIMIT // (1024 * 1024)} MiB', 413)
                         # Multi-frame decoders can retain the source handle after load().
@@ -351,7 +371,7 @@ def validate(path: Path, kind, extension):
             color_trc = stream.get('color_trc', '')
             is_hdr = color_trc in ('arib-std-b67', 'smpte2084')
             is_oversized = (width > 1920 or height > 1920)
-            needs_transcode = (extension == '.mov') or (codec in ('hevc', 'prores', 'dvhe', 'dvh1')) or is_hdr or is_oversized
+            needs_transcode = optimize or (extension == '.mov') or (codec in ('hevc', 'prores', 'dvhe', 'dvh1')) or is_hdr or is_oversized
 
             if needs_transcode:
                 normalized = path.with_suffix('.transcoded.mp4')
@@ -376,13 +396,14 @@ def validate(path: Path, kind, extension):
                 transcode_cmd.extend([
                     '-vf', ','.join(filters), '-fpsmax', '30',
                     '-c:v', 'libx264', '-threads:v', '2', '-preset', 'veryfast', '-crf', '22',
+                    '-maxrate', '4M', '-bufsize', '8M',
                     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
                     '-c:a', 'aac', '-b:a', '128k',
                     '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1',
                     str(normalized)
                 ])
                 try:
-                    _probe(transcode_cmd, max(settings.media_decode_timeout, 120))
+                    _probe(transcode_cmd, 1800 if optimize else max(settings.media_decode_timeout, 120))
                     if normalized.stat().st_size > VIDEO_LIMIT:
                         raise CatalogError('media_too_large', f'Transcoded video exceeds {VIDEO_LIMIT // (1024 * 1024)} MiB', 413)
                     os.replace(normalized, path)
@@ -392,7 +413,11 @@ def validate(path: Path, kind, extension):
                     reprobe_data = json.loads(reprobe_out)
                     v_stream = [s for s in reprobe_data.get('streams', []) if s.get('codec_type') == 'video'][0]
                     width, height = int(v_stream['width']), int(v_stream['height'])
-                    duration = float(reprobe_data.get('format', {}).get('duration') or v_stream.get('duration') or duration)
+                    output_duration = float(reprobe_data.get('format', {}).get('duration') or v_stream.get('duration') or 0)
+                    if optimize and (v_stream.get('codec_name') != 'h264' or not math.isfinite(output_duration)
+                                     or output_duration <= 0 or abs(output_duration - duration) > max(0.5, duration * 0.01)):
+                        raise CatalogError('invalid_rendition', 'The encoded video did not pass verification')
+                    duration = output_duration or duration
                 finally:
                     normalized.unlink(missing_ok=True)
             else:
@@ -413,5 +438,5 @@ def validate(path: Path, kind, extension):
                     duration_ms=duration_ms, checksum=digest.hexdigest(), byte_size=path.stat().st_size), extension
     except CatalogError:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, KeyError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+    except (UnidentifiedImageError, OSError, ValueError, KeyError, ImageCms.PyCMSError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise CatalogError('invalid_media', 'Media is corrupt, oversized or does not match its declared type') from None

@@ -64,12 +64,15 @@ def ready(db, identifier, kind=None):
     return asset
 
 
-def ingest(db, upload, owner=None, *, authorize_publication=None):
+def ingest(db, upload, owner=None, *, authorize_publication=None, job=None):
     kind, extension, limit = storage.upload_type(upload.filename, upload.content_type)
-    identifier = uuid.uuid4().hex
+    identifier = job.id if job is not None else uuid.uuid4().hex
+    if job is not None:
+        limit = job.byte_size
     staging, _ = storage.paths()
     path = staging / (identifier + '.upload')
     final = None
+    poster_final = None
     commit_started = False
     try:
         count = 0
@@ -82,7 +85,7 @@ def ingest(db, upload, owner=None, *, authorize_publication=None):
             target.flush()
             os.fsync(target.fileno())
         if count == 0: raise CatalogError('empty_media', 'Choose a nonempty media file')
-        metadata, extension = storage.validate(path, kind, extension)
+        metadata, extension = storage.validate(path, kind, extension, optimize=job is not None)
         if authorize_publication:
             owner = authorize_publication()
         # The staging file is new and cleanup applies a 24-hour grace period.
@@ -106,7 +109,7 @@ def ingest(db, upload, owner=None, *, authorize_publication=None):
         db.add(asset)
         db.flush()
         if kind == 'image':
-            storage.generate_all_variants(key)
+            storage.generate_all_variants(key, required=job is not None)
         elif kind == 'video':
             try:
                 poster_id = uuid.uuid4().hex
@@ -116,6 +119,7 @@ def ingest(db, upload, owner=None, *, authorize_publication=None):
                     p_key = poster_id + p_ext
                     p_final = storage.object_path(p_key)
                     os.replace(poster_staging, p_final)
+                    poster_final = p_final
                     poster_asset = MediaAsset(
                         id=poster_id,
                         storage_key=p_key,
@@ -126,11 +130,20 @@ def ingest(db, upload, owner=None, *, authorize_publication=None):
                     )
                     db.add(poster_asset)
                     db.flush()
-                    storage.generate_all_variants(p_key)
+                    storage.generate_all_variants(p_key, required=job is not None)
                     asset.poster_id = poster_asset.id
                     db.flush()
             except Exception:
-                pass
+                if job is not None:
+                    raise
+            finally:
+                poster_staging.unlink(missing_ok=True)
+        if job is not None:
+            if kind == 'video' and not asset.poster_id:
+                raise CatalogError('missing_poster', 'A video poster could not be created')
+            job.state = 'ready'
+            job.finished_at = datetime.now(timezone.utc)
+            job.failure_reason = None
         result = owner_asset(asset)
         commit_started = True
         db.commit()
@@ -139,7 +152,11 @@ def ingest(db, upload, owner=None, *, authorize_publication=None):
         db.rollback()
         # A lost commit acknowledgment may still mean PostgreSQL committed.
         # Preserve bytes in that case; cleanup removes only confirmed orphans.
-        if final is not None and not commit_started: final.unlink(missing_ok=True)
+        if not commit_started:
+            for output in (final, poster_final):
+                if output is not None:
+                    output.unlink(missing_ok=True)
+                    storage.delete_variants(output.name)
         raise
     finally:
         path.unlink(missing_ok=True)

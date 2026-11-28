@@ -14,6 +14,7 @@
   "backup_storage_account": "REPLACE_WITH_PRIVATE_BACKUP_ACCOUNT",
   "backup_container": "alphazee-backups",
   "online_media_backup": false,
+  "catalog_upload_worker_enabled": false,
   "restore_proof": "/etc/alphazee-restore-proof.json",
   "expected_checkout_enabled": true,
   "product_slug": "REPLACE_WITH_AN_ACTIVE_PRODUCT_SLUG",
