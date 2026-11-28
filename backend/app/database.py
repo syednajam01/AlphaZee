@@ -10,20 +10,24 @@ from app.config import settings
 # ── Engine ────────────────────────────────────────────────────────────────────
 # pool_pre_ping=True revalidates connections before use, avoiding stale
 # connection errors after a database restart or idle timeout.
-engine = create_engine(
-    settings.database_url,
-    pool_size=settings.database_pool_size,
-    max_overflow=settings.database_pool_overflow,
-    pool_timeout=settings.database_pool_timeout_seconds,
-    connect_args={
-        'connect_timeout': settings.database_pool_timeout_seconds,
-        'options': (f'-c lock_timeout={settings.database_lock_timeout_ms} '
-                    f'-c statement_timeout={settings.database_statement_timeout_ms}'),
-    },
-    pool_pre_ping=True,
-    echo=settings.debug,       # logs SQL in development; silent in production
-    hide_parameters=True,      # credentials/session hashes must never enter SQL logs
-)
+def new_db_engine(*, pool_size: int, max_overflow: int):
+    return create_engine(
+        settings.database_url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=settings.database_pool_timeout_seconds,
+        connect_args={
+            'connect_timeout': settings.database_pool_timeout_seconds,
+            'options': (f'-c lock_timeout={settings.database_lock_timeout_ms} '
+                        f'-c statement_timeout={settings.database_statement_timeout_ms}'),
+        },
+        pool_pre_ping=True,
+        echo=settings.debug,       # logs SQL in development; silent in production
+        hide_parameters=True,      # credentials/session hashes must never enter SQL logs
+    )
+
+
+engine = new_db_engine(pool_size=settings.database_pool_size, max_overflow=settings.database_pool_overflow)
 
 # ── Session factory ───────────────────────────────────────────────────────────
 # autocommit=False — explicit transaction control.

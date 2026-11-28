@@ -6,13 +6,14 @@ operating expenses, and cash reconciliation movements.
 """
 
 from datetime import date, datetime, time, timezone, timedelta
+from collections import defaultdict
 import io
 import csv
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select, and_, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.business_expenses import BusinessExpense
 from app.models.catalog import Product
@@ -702,11 +703,46 @@ def get_order_economics_list(
     """Return detailed per-order financial economics with line item cost attribution."""
     query = _order_economics_query(start_date, end_date, order_id, status, search)
     total_count = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    orders = db.scalars(query.order_by(Order.placed_at.desc(), Order.id.desc()).offset(offset).limit(limit)).all()
+    orders = db.scalars(query.options(selectinload(Order.lines))
+                        .order_by(Order.placed_at.desc(), Order.id.desc()).offset(offset).limit(limit)).all()
     return list(_order_economics_rows(db, orders)), total_count
 
 
 def _order_economics_rows(db: Session, orders, *, include_lines: bool = True):
+    if not orders:
+        return
+    order_ids = [order.id for order in orders]
+    parcels_by_order = defaultdict(list)
+    returns_by_order = defaultdict(list)
+    expenses_by_order = defaultdict(list)
+    parcel_orders = {}
+    return_orders = {}
+    for parcel in db.scalars(select(Shipment).where(Shipment.order_id.in_(order_ids)).options(
+            selectinload(Shipment.allocations).selectinload(ShipmentAllocation.reservation))):
+        parcels_by_order[parcel.order_id].append(parcel)
+        parcel_orders[parcel.id] = parcel.order_id
+    for ret in db.scalars(select(OrderReturn).where(OrderReturn.order_id.in_(order_ids))):
+        returns_by_order[ret.order_id].append(ret)
+        return_orders[ret.id] = ret.order_id
+    if parcel_orders or return_orders:
+        for expense in db.scalars(select(BusinessExpense).where(or_(
+                BusinessExpense.linked_shipment_id.in_(parcel_orders),
+                BusinessExpense.linked_return_id.in_(return_orders)))):
+            for order_id in {parcel_orders.get(expense.linked_shipment_id),
+                             return_orders.get(expense.linked_return_id)} - {None}:
+                expenses_by_order[order_id].append(expense)
+    charge_filter = (
+        SupplierLedgerEntry.order_id.in_(order_ids),
+        SupplierLedgerEntry.entry_type == 'charge',
+        SupplierLedgerEntry.status == 'posted',
+    )
+    charges_by_order = dict(db.execute(select(SupplierLedgerEntry.order_id, func.sum(SupplierLedgerEntry.amount_minor))
+                               .where(*charge_filter).group_by(SupplierLedgerEntry.order_id)).all())
+    payments_by_order = dict(db.execute(select(SupplierLedgerEntry.order_id,
+        func.sum(SupplierPaymentAllocation.allocated_amount_minor))
+        .join(SupplierPaymentAllocation, SupplierPaymentAllocation.charge_entry_id == SupplierLedgerEntry.id)
+        .where(*charge_filter).group_by(SupplierLedgerEntry.order_id)).all())
+
     for ord_obj in orders:
         # 1. COGS & Lines
         lines_data: List[Dict[str, Any]] = []
@@ -738,32 +774,20 @@ def _order_economics_rows(db: Session, orders, *, include_lines: bool = True):
             )
 
         # Include every original/replacement parcel rather than only the latest one.
-        parcels = list(db.scalars(select(Shipment).where(Shipment.order_id == ord_obj.id)))
+        parcels = parcels_by_order[ord_obj.id]
         shipment = next((parcel for parcel in parcels if parcel.replacement_return_id is None), None)
         outbound_shipping = sum(parcel.shipping_cost_minor for parcel in parcels)
         rto_cost = sum(parcel.rto_courier_cost_minor for parcel in parcels)
-        returns = list(db.scalars(select(OrderReturn).where(OrderReturn.order_id == ord_obj.id)))
-        parcel_ids = [parcel.id for parcel in parcels]
-        return_ids = [ret.id for ret in returns]
-        extra_costs = list(db.scalars(select(BusinessExpense).where(or_(
-            BusinessExpense.linked_shipment_id.in_(parcel_ids), BusinessExpense.linked_return_id.in_(return_ids)))))
+        returns = returns_by_order[ord_obj.id]
+        extra_costs = expenses_by_order[ord_obj.id]
         extra_freight = sum(exp.amount_minor for exp in extra_costs if exp.category == 'customer_return_transport')
         attributed_overhead = sum(exp.amount_minor for exp in extra_costs
             if exp.category not in {'outbound_delivery', 'rto_transport', 'customer_return_transport'})
         total_logistics = outbound_shipping + rto_cost + extra_freight
 
         # 3. Supplier Charges & Payments
-        charges = db.scalars(
-            select(SupplierLedgerEntry).where(
-                SupplierLedgerEntry.order_id == ord_obj.id,
-                SupplierLedgerEntry.entry_type == "charge",
-                SupplierLedgerEntry.status == "posted",
-            )
-        ).all()
-        tot_charges = sum(c.amount_minor for c in charges)
-        tot_payments = _sum(db, select(func.sum(SupplierPaymentAllocation.allocated_amount_minor)).where(
-            SupplierPaymentAllocation.charge_entry_id.in_([charge.id for charge in charges])
-        )) if charges else 0
+        tot_charges = charges_by_order.get(ord_obj.id, 0)
+        tot_payments = payments_by_order.get(ord_obj.id, 0)
         sup_outstanding = max(0, tot_charges - tot_payments)
 
         # Completed returns reverse their actual cost and customer sales once.
@@ -823,7 +847,8 @@ ORDER_EXPORT_BATCH_SIZE = 250
 
 
 def _order_export_rows(db: Session, query):
-    ordered = query.order_by(Order.placed_at.desc(), Order.id.desc()).limit(ORDER_EXPORT_BATCH_SIZE)
+    ordered = (query.options(selectinload(Order.lines))
+               .order_by(Order.placed_at.desc(), Order.id.desc()).limit(ORDER_EXPORT_BATCH_SIZE))
     page = ordered
     while orders := db.scalars(page).all():
         yield from _order_economics_rows(db, orders, include_lines=False)
@@ -836,12 +861,20 @@ def export_order_economics_csv(
     status: Optional[str] = None, search: Optional[str] = None, order_id: Optional[str] = None,
 ) -> str:
     """Export matching rows within a bounded request size."""
-    query = _order_economics_query(start_date, end_date, order_id, status, search)
-    capped_ids = query.with_only_columns(Order.id).limit(MAX_INLINE_ORDER_EXPORT_ROWS + 1)
-    count = db.scalar(select(func.count()).select_from(capped_ids.subquery())) or 0
-    if count > MAX_INLINE_ORDER_EXPORT_ROWS:
-        raise ReportExportTooLarge('Narrow the order export dates or filters to 5,000 orders or fewer.')
     output = io.StringIO()
+    write_order_economics_csv(db, output, limit=MAX_INLINE_ORDER_EXPORT_ROWS,
+        start_date=start_date, end_date=end_date, status=status, search=search, order_id=order_id)
+    return output.getvalue()
+
+
+def write_order_economics_csv(db: Session, output, *, limit: int,
+                              start_date=None, end_date=None, status=None, search=None, order_id=None) -> None:
+    query = _order_economics_query(start_date, end_date, order_id, status, search)
+    capped_ids = query.with_only_columns(Order.id).limit(limit + 1)
+    count = db.scalar(select(func.count()).select_from(capped_ids.subquery())) or 0
+    too_large = f'Narrow the order export dates or filters to {limit:,} orders or fewer.'
+    if count > limit:
+        raise ReportExportTooLarge(too_large)
     writer = csv.writer(output)
 
     writer.writerow(
@@ -868,8 +901,8 @@ def export_order_economics_csv(
     )
 
     for row_number, o in enumerate(_order_export_rows(db, query), start=1):
-        if row_number > MAX_INLINE_ORDER_EXPORT_ROWS:
-            raise ReportExportTooLarge('Narrow the order export dates or filters to 5,000 orders or fewer.')
+        if row_number > limit:
+            raise ReportExportTooLarge(too_large)
         writer.writerow(
             [
                 escape_csv_cell(o["order_number"]),
@@ -892,9 +925,6 @@ def export_order_economics_csv(
                 escape_csv_cell(f"{o['estimated_contribution_minor'] / 100:.2f}"),
             ]
         )
-
-    return output.getvalue()
-
 
 def export_period_pnl_csv(
     db: Session,

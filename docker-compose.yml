@@ -39,6 +39,7 @@ services:
     environment:
       DATABASE_URL: postgresql://alphazee:changeme@db:5432/alphazee_dev
       APP_ENV: development
+      REPORT_EXPORT_WORKER_ENABLED: "true"
       DEBUG: "true"
       TEST_CHECKOUT_ENABLED: "false"
       ALLOWED_ORIGINS: http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}

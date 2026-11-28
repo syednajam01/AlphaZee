@@ -1313,6 +1313,18 @@ export function getOrderEconomicsCsvUrl(params = {}) {
   return `${API_BASE}/admin/reports/orders/export${qStr ? `?${qStr}` : ''}`;
 }
 
+export function queueOrderReportExport(filters = {}) {
+  return request('/admin/reports/orders/exports', { method: 'POST', body: JSON.stringify(filters) });
+}
+
+export function fetchOrderReportExports() {
+  return request('/admin/reports/orders/exports', { cache: 'no-store' });
+}
+
+export function getOrderReportExportDownloadUrl(jobId) {
+  return `${API_BASE}/admin/reports/orders/exports/${encodeURIComponent(jobId)}/download`;
+}
+
 /**
  * Get CSV export URL for period financial statement.
  * @param {Object} params { start_date, end_date }

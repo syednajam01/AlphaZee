@@ -2,19 +2,29 @@
 
 from contextlib import contextmanager
 from datetime import date, datetime
+import gzip
+import io
 from typing import Annotated, Optional, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import settings
 from app.dependencies.auth import OwnerPrincipal, require_owner_session
 from app.schemas.financial_report import (
     OrderEconomicsListResponse,
+    OrderReportExportRequest,
+    OrderReportExportStatus,
     PeriodFinancialReportResponse,
 )
 from app.services import financial_report as report_service
+from app.models.report_exports import OrderReportExport
+from app.services.report_exports import ExportQueueFull, enqueue_order_export, list_order_exports
 
 router = APIRouter(
     prefix="/admin/reports",
@@ -109,6 +119,57 @@ def export_order_economics_csv_endpoint(
             "Cache-Control": "no-cache",
         },
     )
+
+
+@router.post('/orders/exports', response_model=OrderReportExportStatus, status_code=202)
+def request_order_report_export(payload: OrderReportExportRequest, response: Response,
+                                principal: OwnerPrincipal = Depends(require_owner_session),
+                                db: Session = Depends(get_db)):
+    if not settings.report_export_worker_enabled:
+        raise HTTPException(503, {'code': 'export_worker_disabled', 'message': 'Background exports are unavailable.'})
+    try:
+        job = enqueue_order_export(db, principal.owner.user_id, payload.model_dump(mode='json'))
+    except ExportQueueFull as error:
+        raise HTTPException(429, str(error)) from error
+    result = OrderReportExportStatus.model_validate(job)
+    db.commit()
+    response.headers['Cache-Control'] = 'no-store'
+    return result
+
+
+@router.get('/orders/exports', response_model=list[OrderReportExportStatus])
+def recent_order_report_exports(response: Response,
+                                principal: OwnerPrincipal = Depends(require_owner_session),
+                                db: Session = Depends(get_db)):
+    response.headers['Cache-Control'] = 'no-store'
+    return list_order_exports(db, principal.owner.user_id)
+
+
+@router.get('/orders/exports/{job_id}/download')
+def download_order_report_export(job_id: UUID, principal: OwnerPrincipal = Depends(require_owner_session),
+                                 db: Session = Depends(get_db)):
+    job = OrderReportExport
+    artifact = db.execute(select(job.state, job.snapshot_at, job.csv_gzip, job.csv_size)
+        .where(job.id == job_id, job.owner_id == principal.owner.user_id,
+               job.expires_at > func.statement_timestamp())).one_or_none()
+    if artifact is None:
+        raise HTTPException(404, 'Export is unavailable or expired.')
+    if artifact.state != 'ready' or artifact.csv_gzip is None:
+        raise HTTPException(409, 'The export is not ready to download.')
+    if isinstance(db.get_bind(), Engine):
+        db.rollback()
+
+    def chunks():
+        with gzip.GzipFile(fileobj=io.BytesIO(artifact.csv_gzip), mode='rb') as reader:
+            yield from iter(lambda: reader.read(64 * 1024), b'')
+
+    filename = f"alphazee_order_economics_{artifact.snapshot_at.date().isoformat()}.csv"
+    return StreamingResponse(chunks(), media_type='text/csv', headers={
+        'Content-Disposition': f'attachment; filename="{filename}"',
+        'Content-Length': str(artifact.csv_size),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+    })
 
 
 @router.get(

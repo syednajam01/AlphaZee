@@ -42,7 +42,9 @@ services:
     image: alphazee-checkout-lab-api:local
     build: ./backend
     network_mode: service:db
-    environment: *lab_environment
+    environment:
+      <<: *lab_environment
+      REPORT_EXPORT_WORKER_ENABLED: "true"
     volumes:
       - catalog_media:/var/lib/alphazee/catalog-media
       - ./backend/.local/catalog-transfer:/transfer:ro

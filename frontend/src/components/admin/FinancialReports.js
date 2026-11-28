@@ -4,6 +4,9 @@ import {
   fetchPeriodFinancialReport,
   fetchOrderEconomics,
   getOrderEconomicsCsvUrl,
+  fetchOrderReportExports,
+  getOrderReportExportDownloadUrl,
+  queueOrderReportExport,
   getPeriodReportCsvUrl,
   fetchAdminMarketingAnalytics,
 } from '../../utils/api.js';
@@ -94,12 +97,12 @@ export async function renderFinancialReports(container, viewGenerationRef, prefe
     const r = periodReport || {};
     const overhead = r.overhead_expenses || {};
 
-    const csvOrdersUrl = getOrderEconomicsCsvUrl({
+    const orderExportFilters = {
       status: orderStatusFilter || undefined,
       search: orderSearchQuery || undefined,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
-    });
+    };
 
     const csvPeriodUrl = getPeriodReportCsvUrl({
       start_date: startDate || undefined,
@@ -310,11 +313,12 @@ export async function renderFinancialReports(container, viewGenerationRef, prefe
               <a id="btn-export-pnl-csv" href="${escapeHtml(csvPeriodUrl)}" download class="rep-icon-btn is-export" data-tooltip="Export P&L statement (CSV)" aria-label="Export P&L statement CSV" title="Export P&L statement (CSV)">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h2"/><path d="M8 17h2"/><path d="M14 13h2"/><path d="M14 17h2"/></svg>
               </a>
-              <a id="btn-export-orders-csv" href="${escapeHtml(csvOrdersUrl)}" download class="rep-icon-btn is-export" data-tooltip="Export per-order unit economics (CSV)" aria-label="Export orders CSV" title="Export orders CSV">
+              <button type="button" id="btn-export-orders-csv" class="rep-icon-btn is-export" data-tooltip="Prepare per-order unit economics CSV" aria-label="Prepare orders CSV" title="Prepare orders CSV">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              </a>
+              </button>
             </div>
           </div>
+          <div id="order-export-status" aria-live="polite"></div>
 
           <!-- Date Filters Row -->
           <div class="rep-toolbar-filters">
@@ -726,6 +730,79 @@ export async function renderFinancialReports(container, viewGenerationRef, prefe
 
       </div>
     `;
+
+    const exportPanel = container.querySelector('#order-export-status');
+    const exportButton = container.querySelector('#btn-export-orders-csv');
+    let refreshId = 0;
+    let pollTimer;
+    let renderedJobs;
+    let retryDelay = 3000;
+    const exportViewIsCurrent = () => exportPanel.isConnected && container.contains(exportPanel);
+    const refreshExports = async () => {
+      clearTimeout(pollTimer);
+      if (!exportViewIsCurrent()) return;
+      const requestId = ++refreshId;
+      try {
+        const jobs = await fetchOrderReportExports();
+        if (requestId !== refreshId || !exportViewIsCurrent()) return;
+        retryDelay = 3000;
+        const markup = jobs.map(job => {
+          const stamp = escapeHtml(new Date(job.snapshot_at ?? job.created_at).toLocaleString());
+          const states = {
+            queued: 'Order CSV queued',
+            running: 'Preparing order CSV',
+            failed: job.failure === 'narrow_filters'
+              ? 'Export too large. Narrow the filters and try again.'
+              : 'Export interrupted. Request another export.',
+          };
+          const message = job.state === 'ready'
+            ? `<a href="${escapeHtml(getOrderReportExportDownloadUrl(job.id))}" download>Download orders CSV</a>`
+            : escapeHtml(states[job.state]);
+          return `<p class="rep-kpi-sub">${message} · ${stamp}</p>`;
+        }).join('');
+        if (markup !== renderedJobs) {
+          exportPanel.innerHTML = markup;
+          renderedJobs = markup;
+        }
+        if (jobs.some(job => job.state === 'queued' || job.state === 'running')) {
+          pollTimer = setTimeout(refreshExports, 3000);
+        }
+      } catch (error) {
+        if (requestId !== refreshId || !exportViewIsCurrent()) return;
+        renderedJobs = undefined;
+        exportPanel.textContent = error.message;
+        if (error.status === 0 || error.status >= 500) {
+          pollTimer = setTimeout(refreshExports, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
+        }
+      }
+    };
+    exportButton.addEventListener('click', async () => {
+      exportButton.disabled = true;
+      clearTimeout(pollTimer);
+      ++refreshId;
+      try {
+        await queueOrderReportExport(orderExportFilters);
+        await refreshExports();
+      } catch (error) {
+        if (!exportViewIsCurrent()) return;
+        if (error.data?.detail?.code === 'export_worker_disabled' || error.status === 404) {
+          const download = document.createElement('a');
+          download.href = getOrderEconomicsCsvUrl(orderExportFilters);
+          download.download = '';
+          download.click();
+        } else {
+          renderedJobs = undefined;
+          exportPanel.textContent = error.message;
+          if (error.status === 0 || error.status >= 500) {
+            pollTimer = setTimeout(refreshExports, retryDelay);
+          }
+        }
+      } finally {
+        exportButton.disabled = false;
+      }
+    });
+    void refreshExports();
 
     // Event Listeners: Date Presets
     container.querySelectorAll('.btn-preset-date').forEach(btn => {

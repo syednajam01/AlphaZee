@@ -53,6 +53,7 @@ services:
     build: ./backend
     environment:
       <<: *api_environment
+      REPORT_EXPORT_WORKER_ENABLED: "true"
       DATABASE_URL: ${RUNTIME_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL using the db service hostname}}
     volumes:
       - catalog_media:/var/lib/alphazee/catalog-media

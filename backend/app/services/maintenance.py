@@ -5,13 +5,15 @@ from datetime import datetime, timezone
 import logging
 
 from sqlalchemy import text
+from sqlalchemy.orm import sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.database import SessionLocal
+from app.database import SessionLocal, new_db_engine
 from app.services.checkout_attempts import prune_checkout_abandonments
 from app.services.order_access import prune_order_access
 from app.services.orders import mark_expired_bank_orders_for_review
+from app.services.report_exports import run_order_export_once
 
 
 logger = logging.getLogger(__name__)
@@ -41,15 +43,34 @@ async def _maintenance_loop(stop: asyncio.Event):
             pass
 
 
+async def _report_export_loop(stop: asyncio.Event):
+    engine = new_db_engine(pool_size=1, max_overflow=0)
+    factory = sessionmaker(bind=engine, autoflush=False)
+    try:
+        while not stop.is_set():
+            try:
+                if await asyncio.to_thread(run_order_export_once, factory):
+                    continue
+            except Exception as error:
+                logger.warning('Order export worker failed (%s)', type(error).__name__)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=3)
+            except TimeoutError:
+                pass
+    finally:
+        await asyncio.to_thread(engine.dispose)
+
+
 @asynccontextmanager
 async def maintenance_lifespan(_app):
-    if not (settings.is_production and settings.production_maintenance_enabled):
-        yield
-        return
     stop = asyncio.Event()
-    task = asyncio.create_task(_maintenance_loop(stop))
+    tasks = []
+    if settings.is_production and settings.production_maintenance_enabled:
+        tasks.append(asyncio.create_task(_maintenance_loop(stop)))
+    if settings.report_export_worker_enabled:
+        tasks.append(asyncio.create_task(_report_export_loop(stop)))
     try:
         yield
     finally:
         stop.set()
-        await task
+        await asyncio.gather(*tasks)
