@@ -16,7 +16,9 @@ from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
 from app.models.finance import RefundExecution
 from app.models.inventory import InventoryBalance, StockEvent, SupplierVariant
 from app.models.orders import Order, OrderLine
-from app.models.suppliers import Supplier
+from app.models.returns import OrderReturn
+from app.models.suppliers import Supplier, UserAccount
+from app.schemas.returns import RefundAdjustmentRequest
 from app.services.orders import CreateOrderDTO, OrderItemDTO, place_order, confirm_supplier_acceptance, deliver_order
 from app.services.shipments import create_shipment
 from app.services.finance import FinanceError, record_refund_execution
@@ -89,11 +91,14 @@ def setup_order_with_stock(db_session: Session):
     }
 
 
-def test_parallel_refunds_on_different_returns_respect_original_order_total(test_engine):
+@pytest.mark.parametrize('operation', ['execution', 'shipping'])
+def test_parallel_refunds_on_different_returns_respect_shared_ceiling(test_engine, operation):
     suffix = uuid.uuid4().hex
     collection_id = f'refund-race-{suffix}'
     product_id = f'refund-race-product-{suffix}'
     with Session(test_engine) as db:
+        reviewer = UserAccount(auth_subject=f'sample-refund-{suffix}')
+        db.add(reviewer)
         db.add(Collection(id=collection_id, name='SAMPLE Refund Race', slug=collection_id, is_active=False))
         db.flush()
         db.add(Product(id=product_id, title='SAMPLE Refund Race', slug=product_id, collection_id=collection_id))
@@ -105,7 +110,12 @@ def test_parallel_refunds_on_different_returns_respect_original_order_total(test
                       payment_status='verified', order_status='delivered', subtotal_minor=600000,
                       total_minor=400000, discount_amount_minor=200000)
         db.add_all([variant, order])
+        if operation == 'shipping':
+            order.shipping_fee_minor = 20000
+            order.total_minor += 20000
+            order.shipping_rule_snapshot = {'shipping_discount_minor': 0}
         db.flush()
+        reviewer_id = reviewer.id
         order_id = order.id
         line = OrderLine(order_id=order_id, variant_id=variant.id, product_title_snapshot='SAMPLE Refund Race',
                          variant_sku_snapshot=variant.sku, quantity=2, unit_price_minor=300000,
@@ -115,10 +125,11 @@ def test_parallel_refunds_on_different_returns_respect_original_order_total(test
         returns = [create_return_request(db, order_id=order_id, order_line_id=line.id,
                                         quantity=1, return_type='refund_bank_transfer',
                                         reason='damaged_defective') for _ in range(2)]
-        for entry in returns:
-            # Legacy or imported data may have approved more than the customer paid.
-            entry.status = 'completed'
-            entry.refund_amount_minor = 300000
+        if operation == 'execution':
+            for entry in returns:
+                # Legacy or imported data may have approved more than the customer paid.
+                entry.status = 'completed'
+                entry.refund_amount_minor = 300000
         returns_ids = [entry.id for entry in returns]
         db.commit()
 
@@ -128,12 +139,18 @@ def test_parallel_refunds_on_different_returns_respect_original_order_total(test
         with Session(test_engine) as db:
             start.wait(timeout=10)
             try:
-                record_refund_execution(db, return_id=return_id, amount_minor=300000,
-                                        reference=f'SAMPLE-{return_id}', channel='bank_transfer')
+                if operation == 'execution':
+                    record_refund_execution(db, return_id=return_id, amount_minor=300000,
+                                            reference=f'SAMPLE-{return_id}', channel='bank_transfer')
+                else:
+                    approve_return_request(db, return_id=return_id, refund_amount_minor=0,
+                        refund_adjustment=RefundAdjustmentRequest(kind='shipping', amount_minor=15000,
+                                                                  reason='SAMPLE shipping reimbursement'),
+                        actor_user_id=reviewer_id)
                 db.commit()
                 return 'recorded'
-            except FinanceError as error:
-                assert 'original order total' in str(error)
+            except (FinanceError, ValueError) as error:
+                assert ('original order total' if operation == 'execution' else 'shipping paid') in str(error)
                 return 'rejected'
 
     try:
@@ -141,13 +158,19 @@ def test_parallel_refunds_on_different_returns_respect_original_order_total(test
             pending = [pool.submit(pay, return_id) for return_id in returns_ids]
             assert sorted(future.result(timeout=20) for future in pending) == ['recorded', 'rejected']
         with Session(test_engine) as db:
-            amounts = db.scalars(select(RefundExecution.amount_minor)
-                                 .where(RefundExecution.return_id.in_(returns_ids))).all()
-            assert amounts == [300000]
+            if operation == 'execution':
+                amounts = db.scalars(select(RefundExecution.amount_minor)
+                                     .where(RefundExecution.return_id.in_(returns_ids))).all()
+                assert amounts == [300000]
+            else:
+                refunds = db.scalars(select(OrderReturn).where(OrderReturn.id.in_(returns_ids))).all()
+                assert sorted(refund.status for refund in refunds) == ['approved', 'requested']
+                assert [refund.refund_adjustment_minor for refund in refunds if refund.status == 'approved'] == [15000]
     finally:
         with Session(test_engine) as db:
             db.execute(delete(RefundExecution).where(RefundExecution.return_id.in_(returns_ids)))
             db.execute(delete(Order).where(Order.id == order_id))
+            db.execute(delete(UserAccount).where(UserAccount.id == reviewer_id))
             db.execute(delete(Variant).where(Variant.product_id == product_id))
             db.execute(delete(Product).where(Product.id == product_id))
             db.execute(delete(Collection).where(Collection.id == collection_id))
@@ -251,6 +274,81 @@ def test_split_refunds_allocate_every_paisa_when_approved_in_reverse_order(db_se
                                         quantity=1, return_type='refund_bank_transfer',
                                         reason='damaged_defective')
     assert approve_return_request(db_session, return_id=replacement.id).refund_amount_minor == 199999
+
+
+@pytest.mark.parametrize('shipping_discount,eligible_shipping', [(None, 0), (20000, 0), (0, 20000)])
+def test_explicit_shipping_uses_only_collectible_snapshot(
+    db_session, setup_order_with_stock, admin_client, shipping_discount, eligible_shipping,
+):
+    order = setup_order_with_stock['order']
+    line = setup_order_with_stock['line']
+    order.shipping_fee_minor = 20000
+    order.discount_amount_minor = 20000
+    order.total_minor = order.subtotal_minor
+    order.shipping_rule_snapshot = (None if shipping_discount is None
+                                    else {'shipping_discount_minor': shipping_discount})
+    ret = create_return_request(db_session, order_id=order.id, order_line_id=line.id,
+                                return_type='refund_bank_transfer', reason='damaged_defective')
+    endpoint = f'/api/v1/admin/returns/{ret.id}/approve'
+    db_session.commit()
+    payload = {'refund_amount_minor': 0, 'refund_adjustment': {
+        'kind': 'shipping', 'amount_minor': eligible_shipping + 1, 'reason': 'SAMPLE shipping reimbursement',
+    }}
+    assert 'shipping paid' in admin_client.post(endpoint, json=payload).json()['detail']
+    assert db_session.get(OrderReturn, ret.id).status == 'requested'
+    if eligible_shipping:
+        payload['refund_adjustment']['amount_minor'] = eligible_shipping
+        response = admin_client.post(endpoint, json=payload)
+        assert response.status_code == 200, response.text
+        assert response.json()['refund_amount']['minor'] == eligible_shipping
+
+
+def test_owner_goodwill_is_audited_private_and_safe_to_retry(db_session, setup_order_with_stock, admin_client):
+    from app.services.order_access import issue_access, cookie_name
+
+    order = setup_order_with_stock['order']
+    line = setup_order_with_stock['line']
+    order.discount_amount_minor = 200000
+    order.shipping_fee_minor = 20000
+    order.total_minor = 420000
+    order.shipping_rule_snapshot = {'shipping_discount_minor': 0}
+    ret = create_return_request(db_session, order_id=order.id, order_line_id=line.id,
+                                return_type='refund_bank_transfer', reason='damaged_defective')
+    endpoint = f'/api/v1/admin/returns/{ret.id}/approve'
+    db_session.commit()
+    attempt = admin_client.post(endpoint, json={'refund_amount_minor': 200001})
+    assert attempt.status_code == 400 and 'eligible amount' in attempt.json()['detail']
+    payload = {'refund_adjustment': {'kind': 'goodwill', 'amount_minor': 10000, 'reason': '    '}}
+    assert admin_client.post(endpoint, json=payload).status_code == 422
+    payload['refund_adjustment']['reason'] = 'SAMPLE service recovery'
+    order_number = order.order_number
+    ret_id = ret.id
+    _, token = issue_access(db_session, order)
+    order.payment_status = 'pending'
+    db_session.commit()
+    assert 'verified' in admin_client.post(endpoint, json=payload).json()['detail']
+    order.payment_status = 'verified'
+    db_session.commit()
+    response = admin_client.post(endpoint, json=payload)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['refund_amount']['minor'] == 210000
+    assert saved['refund_adjustment'] == payload['refund_adjustment']
+    assert saved['refund_adjusted_by_id'] == str(db_session.get(OrderReturn, ret_id).refund_adjusted_by_id)
+    assert admin_client.post(endpoint, json=payload).json() == saved
+    payload['refund_adjustment']['amount_minor'] += 1
+    assert admin_client.post(endpoint, json=payload).status_code == 400
+    second = create_return_request(db_session, order_id=order.id, order_line_id=line.id,
+                                   return_type='refund_bank_transfer', reason='damaged_defective')
+    assert approve_return_request(db_session, return_id=second.id).refund_amount_minor == 200000
+    db_session.commit()
+    from app.main import app
+    with TestClient(app) as customer:
+        tracking = customer.get(f'/api/v1/orders/{order_number}', headers={'Cookie': f'{cookie_name()}={token}'})
+    assert tracking.status_code == 200, tracking.text
+    customer_return = next(row for row in tracking.json()['returns'] if row['id'] == str(ret_id))
+    assert customer_return['refund_amount']['minor'] == 210000
+    assert 'refund_adjustment' not in customer_return and 'refund_adjusted_by_id' not in customer_return
 
 
 def test_returns_api_endpoints(admin_client: TestClient, db_session: Session, setup_order_with_stock):

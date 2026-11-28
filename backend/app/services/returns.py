@@ -23,6 +23,7 @@ from app.models.returns import (
 )
 from app.models.shipments import Shipment, ShipmentAllocation
 from app.queries.inventory import adjust_inventory
+from app.schemas.returns import RefundAdjustmentRequest
 
 
 def _utcnow() -> datetime:
@@ -33,6 +34,14 @@ class CustomerOwnershipError(Exception):
     """Raised when customer phone does not match order record."""
 
 
+def _shipping_discount(order: Order) -> int | None:
+    snapshot = order.shipping_rule_snapshot
+    value = snapshot.get('shipping_discount_minor') if isinstance(snapshot, dict) else None
+    if type(value) is int and 0 <= value <= min(order.shipping_fee_minor, order.discount_amount_minor):
+        return value
+    return None
+
+
 def _net_merchandise_value(order: Order, line: OrderLine) -> int:
     if not order.subtotal_minor or not order.discount_amount_minor:
         return line.line_total_minor
@@ -40,11 +49,60 @@ def _net_merchandise_value(order: Order, line: OrderLine) -> int:
     # Purchase snapshots already contain all the values needed for older orders.
     subtotal_before = sum(item.line_total_minor for item in order.lines
                           if item.fulfillment_kind == 'original' and item.id < line.id)
-    shipping_discount = (order.shipping_rule_snapshot or {}).get('shipping_discount_minor', 0)
+    shipping_discount = _shipping_discount(order) or 0
     discount = min(order.subtotal_minor, max(0, order.discount_amount_minor - shipping_discount))
     before = subtotal_before * discount // order.subtotal_minor
     through = (subtotal_before + line.line_total_minor) * discount // order.subtotal_minor
     return max(0, line.line_total_minor - (through - before))
+
+
+def _approve_refund(
+    db: Session, order: Order, ret: OrderReturn, merchandise: int | None,
+    adjustment: RefundAdjustmentRequest | None, actor_user_id: uuid.UUID | None,
+) -> None:
+    line = db.get(OrderLine, ret.order_line_id)
+    same_line = OrderReturn.order_line_id == line.id
+    adjustment_minor = func.coalesce(OrderReturn.refund_adjustment_minor, 0)
+    approved_quantity, approved_merchandise, approved_total, approved_shipping = db.execute(select(
+        func.coalesce(func.sum(func.coalesce(OrderReturn.quantity, line.quantity)).filter(same_line), 0),
+        func.coalesce(func.sum(OrderReturn.refund_amount_minor - adjustment_minor).filter(same_line), 0),
+        func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0),
+        func.coalesce(func.sum(adjustment_minor).filter(OrderReturn.refund_adjustment_kind == 'shipping'), 0),
+    ).where(
+        OrderReturn.order_id == order.id,
+        OrderReturn.return_type == 'refund_bank_transfer',
+        OrderReturn.status.not_in(('requested', 'rejected')),
+    )).one()
+
+    quantity = ret.quantity or line.quantity
+    net = _net_merchandise_value(order, line)
+    # The parent lock serializes allocation of the rounding remainder.
+    proportional = (net * (approved_quantity + quantity) // line.quantity
+                    - net * approved_quantity // line.quantity)
+    ceiling = min(proportional, max(0, net - approved_merchandise))
+    merchandise = ceiling if merchandise is None else merchandise
+    if not 0 <= merchandise <= ceiling:
+        raise ValueError('Merchandise refund exceeds the eligible amount for these units.')
+
+    total = merchandise + (adjustment.amount_minor if adjustment else 0)
+    if approved_total + total > order.total_minor:
+        raise ValueError('Approved refunds cannot exceed the original order total.')
+    if adjustment:
+        if actor_user_id is None or order.payment_status not in ('verified', 'refunded'):
+            raise ValueError('Refund adjustments require an owner and verified original payment.')
+        if adjustment.kind == 'shipping':
+            shipping_discount = _shipping_discount(order)
+            # A legacy discount could have applied to shipping. Use only the
+            # amount demonstrably collected without a classified snapshot.
+            shipping_collected = max(0, order.shipping_fee_minor - (
+                order.discount_amount_minor if shipping_discount is None else shipping_discount))
+            if approved_shipping + adjustment.amount_minor > shipping_collected:
+                raise ValueError('Shipping reimbursements cannot exceed the shipping paid on this order.')
+        ret.refund_adjustment_minor = adjustment.amount_minor
+        ret.refund_adjustment_kind = adjustment.kind
+        ret.refund_adjustment_reason = adjustment.reason
+        ret.refund_adjusted_by_id = actor_user_id
+    ret.refund_amount_minor = total
 
 
 def create_return_request(
@@ -133,6 +191,8 @@ def approve_return_request(
     return_id: uuid.UUID,
     refund_amount_minor: int | None = None,
     replacement_charge_minor: int = 0,
+    refund_adjustment: RefundAdjustmentRequest | None = None,
+    actor_user_id: uuid.UUID | None = None,
 ) -> OrderReturn:
     """
     Approve a requested return.
@@ -149,6 +209,14 @@ def approve_return_request(
     if order is None or return_obj is None:
         raise ValueError(f"Return request {return_id} not found.")
 
+    if (return_obj.status in ('approved', 'item_received', 'inspected_passed', 'completed')
+            and refund_adjustment and actor_user_id is not None and not replacement_charge_minor
+            and (refund_adjustment.kind, refund_adjustment.amount_minor, refund_adjustment.reason)
+            == (return_obj.refund_adjustment_kind, return_obj.refund_adjustment_minor,
+                return_obj.refund_adjustment_reason)
+            and (refund_amount_minor is None
+                 or refund_amount_minor == return_obj.refund_amount_minor - refund_adjustment.amount_minor)):
+        return return_obj
     if return_obj.status == 'approved' and return_obj.return_type == 'size_exchange':
         return return_obj
     if return_obj.status != "requested":
@@ -156,6 +224,8 @@ def approve_return_request(
             f"Cannot approve return in status '{return_obj.status}'. Only 'requested' can be approved."
         )
 
+    if return_obj.return_type != 'refund_bank_transfer' and refund_adjustment is not None:
+        raise ValueError('Refund adjustments apply only to bank refund returns.')
     if return_obj.return_type == 'size_exchange':
         if refund_amount_minor is not None:
             raise ValueError('An exchange cannot override the original refund amount.')
@@ -185,33 +255,8 @@ def approve_return_request(
         raise ValueError('Replacement charge applies only to exchanges.')
 
     if return_obj.return_type == 'refund_bank_transfer':
-        proposed = refund_amount_minor
-        if proposed is None:
-            line = db.get(OrderLine, return_obj.order_line_id)
-            approved_quantity, approved_value = db.execute(select(
-                func.coalesce(func.sum(func.coalesce(OrderReturn.quantity, line.quantity)), 0),
-                func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0),
-            ).where(
-                OrderReturn.order_line_id == line.id,
-                OrderReturn.return_type == 'refund_bank_transfer',
-                OrderReturn.status.not_in(('requested', 'rejected')),
-            )).one()
-            quantity = return_obj.quantity or line.quantity
-            net = _net_merchandise_value(order, line)
-            # Assign rounding in approval order, which the parent lock serializes.
-            proportional = (net * (approved_quantity + quantity) // line.quantity
-                            - net * approved_quantity // line.quantity)
-            proposed = min(proportional, max(0, net - approved_value))
-        already_approved = db.scalar(select(func.coalesce(func.sum(OrderReturn.refund_amount_minor), 0)).where(
-            OrderReturn.order_id == order_id,
-            OrderReturn.return_type == 'refund_bank_transfer',
-            OrderReturn.status.not_in(('requested', 'rejected')),
-        )) or 0
-        if proposed + already_approved > order.total_minor:
-            raise ValueError('Approved refunds cannot exceed the original order total.')
-        refund_amount_minor = proposed
-
-    if refund_amount_minor is not None:
+        _approve_refund(db, order, return_obj, refund_amount_minor, refund_adjustment, actor_user_id)
+    elif refund_amount_minor is not None:
         if refund_amount_minor < 0:
             raise ValueError("Refund amount must be non-negative.")
         return_obj.refund_amount_minor = refund_amount_minor

@@ -69,6 +69,7 @@ from app.schemas.returns import (
     OrderReturnReceiveRequest,
     OrderReturnInspectRequest,
     OrderReturnResponseSchema,
+    AdminOrderReturnResponse,
     RefundExecutionRequest,
     RefundExecutionResponse,
 )
@@ -1437,38 +1438,40 @@ def delete_admin_coupon_endpoint(
 
 @router.get(
     "/returns",
-    response_model=list[OrderReturnResponseSchema],
+    response_model=list[AdminOrderReturnResponse],
     summary="List all customer return and size exchange requests",
 )
 def list_admin_returns_endpoint(
     order_id: Optional[uuid.UUID] = Query(default=None),
     return_status: Optional[str] = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
-) -> list[OrderReturnResponseSchema]:
+) -> list[AdminOrderReturnResponse]:
     returns = list_order_returns(db, order_id=order_id, status=return_status)
     return [
-        OrderReturnResponseSchema.from_return(r)
+        AdminOrderReturnResponse.from_return(r)
         for r in returns
     ]
 
 
 @router.post(
     "/returns/{return_id}/approve",
-    response_model=OrderReturnResponseSchema,
+    response_model=AdminOrderReturnResponse,
     summary="Approve customer return request",
 )
 def approve_admin_return_endpoint(
     return_id: uuid.UUID,
     payload: Optional[OrderReturnApproveRequest] = None,
     db: Session = Depends(get_db),
-) -> OrderReturnResponseSchema:
-    refund_minor = payload.refund_amount_minor if payload else None
+    principal: OwnerPrincipal = Depends(require_owner_session),
+) -> AdminOrderReturnResponse:
+    payload = payload or OrderReturnApproveRequest()
     try:
-        ret = approve_return_request(db, return_id=return_id, refund_amount_minor=refund_minor,
-            replacement_charge_minor=payload.replacement_charge_minor if payload else 0)
+        ret = approve_return_request(db, return_id=return_id, refund_amount_minor=payload.refund_amount_minor,
+            replacement_charge_minor=payload.replacement_charge_minor, refund_adjustment=payload.refund_adjustment,
+            actor_user_id=principal.owner.user_id)
         db.commit()
         db.refresh(ret)
-        return OrderReturnResponseSchema.from_return(ret)
+        return AdminOrderReturnResponse.from_return(ret)
     except InsufficientStockError as err:
         db.rollback()
         raise HTTPException(

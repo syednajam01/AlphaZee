@@ -2332,7 +2332,10 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         <td style="padding: 12px 8px; text-transform: capitalize;">${escapeHtml(r.return_type)}</td>
         <td style="padding: 12px 8px;">${escapeHtml(r.reason)}</td>
         <td style="padding: 12px 8px; color: rgba(255, 255, 255, 0.6);">${escapeHtml(r.customer_notes || '—')}</td>
-        <td style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div></td>
+        <td style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div>
+          ${r.refund_adjustment ? `<div>${r.refund_adjustment.kind === 'shipping' ? 'Shipping reimbursement' : 'Goodwill'} ${escapeHtml(formatPkr(r.refund_adjustment.amount_minor))}</div>
+            <div>${escapeHtml(r.refund_adjustment.reason)}</div>` : ''}
+        </td>
         <td style="padding: 12px 8px;">
           <span class="badge ${r.status === 'completed' ? 'badge-accent' : r.status === 'approved' ? 'badge-primary' : 'badge-neutral'}" style="font-size: 0.65rem; text-transform: capitalize;">
             ${escapeHtml(r.status)}
@@ -2343,6 +2346,20 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         <td style="padding: 12px 8px; text-align: right;">
           ${r.status === 'requested' ? `
             <button class="btn btn-primary btn-approve-ret" data-ret-id="${r.id}" style="padding: 4px 8px; font-size: 0.7rem; margin-right: 4px;">Approve</button>
+            ${r.return_type === 'refund_bank_transfer' ? `<details>
+              <summary>Approve with adjustment</summary>
+              <form class="refund-adjustment-form" data-ret-id="${r.id}">
+                <label>Adjustment type <select name="kind" class="admin-input">
+                  <option value="shipping">Shipping reimbursement</option>
+                  <option value="goodwill">Goodwill</option>
+                </select></label>
+                <label>Adjustment amount (PKR) <input name="amount" class="admin-input" inputmode="decimal" required></label>
+                <label>Merchandise amount (PKR, optional) <input name="merchandise" class="admin-input" inputmode="decimal"></label>
+                <label>Reason <textarea name="reason" class="admin-input" minlength="5" maxlength="500" required></textarea></label>
+                <div role="status"></div>
+                <button type="submit" class="btn btn-primary">Approve adjusted refund</button>
+              </form>
+            </details>` : ''}
           ` : ''}
           ${['requested','approved'].includes(r.status) && !r.received_quantity ? `<button class="btn btn-secondary btn-reject-ret" data-ret-id="${r.id}">Reject / withdraw approval</button>` : ''}
           ${['approved', 'item_received', 'inspected_passed'].includes(r.status) ? `
@@ -2408,6 +2425,35 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         b.disabled = true;
         try { await approveAdminReturn(id, payload); await loadActiveTabData(); }
         catch (error) { alert(error.message || 'Failed to approve return'); b.disabled = false; }
+      });
+    });
+
+    container.querySelectorAll('.refund-adjustment-form').forEach(form => {
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const fields = new FormData(form);
+        const amount = parseCatalogPkr(fields.get('amount'));
+        const merchandise = fields.get('merchandise').trim();
+        const merchandiseAmount = merchandise ? parseCatalogPkr(merchandise) : null;
+        const reason = fields.get('reason').trim();
+        const feedback = form.querySelector('[role="status"]');
+        if (amount === null || amount <= 0 || (merchandise && merchandiseAmount === null) || reason.length < 5) {
+          feedback.textContent = 'Enter valid PKR amounts and a reason of at least five characters.';
+          return;
+        }
+        const button = form.querySelector('button');
+        button.disabled = true;
+        feedback.textContent = '';
+        try {
+          await approveAdminReturn(form.dataset.retId, {
+            refund_amount_minor: merchandiseAmount,
+            refund_adjustment: { kind: fields.get('kind'), amount_minor: amount, reason },
+          });
+          await loadActiveTabData();
+        } catch (error) {
+          feedback.textContent = error.message || 'Failed to approve adjusted refund.';
+          button.disabled = false;
+        }
       });
     });
 
