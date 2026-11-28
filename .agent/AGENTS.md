@@ -76,4 +76,4 @@ Context: `.context/summary.md`, `owner_catalog_phase_status.json`, and M3/M7/M8 
 
 Backend hardening is tracked in `docs/backend-hardening-progress.md`. The `audit/backend-hardening` branch has isolated test evidence and open production-equivalent staging checks. The Azure resource group named `alphazee-staging` contains the live application host.
 
-Production Compose starts the catalog and payment-proof decoders before bringing up their consumers. The decoders use separate private sockets and scratch storage. They receive no database, bank, or Azure credentials.
+Production Compose uses credential-free media decoders. For rolling releases, online backups, and recovery, see `.context/cicd_runbook.md`.
