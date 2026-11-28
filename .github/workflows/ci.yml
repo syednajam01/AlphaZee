@@ -133,7 +133,7 @@ jobs:
         run: python3 ops/scan_release_images.py
       - name: Production preflight and Compose validation
         run: python3 ops/ci_packaging.py
-      - name: Rehearse release switching under checkout and refund traffic
+      - name: Rehearse mixed upload traffic and release switching
         run: python3 ops/tests/integration_rolling.py --build-fixtures
       - name: Browser smoke against production static image
         run: |

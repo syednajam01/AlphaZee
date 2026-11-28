@@ -206,6 +206,31 @@ def test_body_limit_includes_chunked_requests(admin_client, monkeypatch):
     assert admin_client.post('/api/v1/admin/media', content=chunks, headers={'Content-Type': 'multipart/form-data; boundary=sample'}).status_code == 413
 
 
+def test_stalled_body_times_out_without_leaking_an_upload_slot(admin_client, monkeypatch):
+    import asyncio
+    import httpx
+
+    from app.main import app
+
+    monkeypatch.setattr(settings, 'upload_body_idle_timeout_seconds', 0.05)
+
+    async def stalled_body():
+        yield (b'--sample\r\nContent-Disposition: form-data; name="file"; filename="sample.png"\r\n'
+               b'Content-Type: image/png\r\n\r\n' + b'x' * (2 * 1024**2))
+        await asyncio.sleep(10)
+
+    async def post_stalled():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url='http://testserver', headers=admin_client.headers) as client:
+            for _ in range(3):
+                response = await asyncio.wait_for(client.post('/api/v1/admin/media', content=stalled_body(),
+                    headers={'Content-Type': 'multipart/form-data; boundary=sample'}), timeout=4)
+                assert response.status_code == 408
+
+    asyncio.run(post_stalled())
+    assert upload(admin_client)['state'] == 'ready'
+
+
 def test_active_staging_cleanup_lock(admin_client, db_session, test_engine):
     from sqlalchemy.orm import Session
     staging, _ = media_storage.paths()
