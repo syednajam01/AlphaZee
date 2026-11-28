@@ -36,7 +36,26 @@ def payload():
 
 def script(operation, package=None):
     if operation == 'rollback':
-        return "set -eu\npython3 /var/lib/alphazee-cicd/runner.py rollback\n"
+        return """set -eu
+python3 - <<'ALPHAZEE_PY'
+import json,pathlib,re,subprocess
+state=pathlib.Path('/var/lib/alphazee-cicd')
+assert state.resolve()==state and state.stat().st_uid==0 and not state.stat().st_mode & 0o077
+runner=state/'runner.py'
+journal=state/'rolling.json'
+if journal.exists():
+    ledger=json.loads(journal.read_text())
+    for field in ('pending','current','previous'):
+        release=ledger.get(field) or {}
+        if release.get('slot') in ('blue','green'):
+            sha=release['sha']
+            assert re.fullmatch('[a-f0-9]{40}',sha)
+            runner=state/'releases'/sha/'deploy.py'
+            assert runner.resolve()==runner and runner.is_file()
+            break
+subprocess.run(['python3',str(runner),'rollback'],check=True)
+ALPHAZEE_PY
+"""
     encoded = base64.b64encode(json.dumps(package).encode()).decode()
     # All paths are fixed or validated SHA hex. The payload has no secrets, shell text or user fields to interpolate.
     return f'''set -eu
@@ -57,7 +76,9 @@ for name,contents in data['files'].items():
 subprocess.run(['python3',str(directory/'deploy.py'),'deploy','--release',str(directory)],check=True)
 # Rollback bootstrap is updated only after an actually successful deployment.
 runner=pathlib.Path('/var/lib/alphazee-cicd/runner.py')
-runner.write_text(data['files']['deploy.py'])
+next_runner=runner.with_suffix('.next')
+next_runner.write_text(data['files']['deploy.py'])
+next_runner.replace(runner)
 print('ALPHAZEE_REMOTE_OK:'+data['sha'])
 ALPHAZEE_PY
 '''

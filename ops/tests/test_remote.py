@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +25,26 @@ class AzureTransport(unittest.TestCase):
         self.assertIn("re.fullmatch('[a-f0-9]{40}'", result)
         self.assertIn('ALPHAZEE_REMOTE_OK:', result)
         compile(result.split("<<'ALPHAZEE_PY'\n")[1].split('\nALPHAZEE_PY')[0], '<guest-script>', 'exec')
+
+    def test_guest_rollback_uses_pending_release_runner_after_an_interrupted_first_rollout(self):
+        with TemporaryDirectory() as directory:
+            state = Path(directory).resolve()
+            runner = state / 'releases' / SHA / 'deploy.py'
+            runner.parent.mkdir(parents=True)
+            runner.write_text('# installed when the release was staged')
+            (state / 'rolling.json').write_text(json.dumps({
+                'current': {'sha': 'bootstrap'}, 'pending': {'sha': SHA, 'slot': 'blue'},
+            }))
+            command = remote.script('rollback').split("<<'ALPHAZEE_PY'\n")[1].split('\nALPHAZEE_PY')[0]
+            command = command.replace("'/var/lib/alphazee-cicd'", repr(str(state)))
+            real_stat = Path.stat
+
+            def stat(path, *args, **kwargs):
+                return SimpleNamespace(st_uid=0, st_mode=0o40700) if path == state else real_stat(path, *args, **kwargs)
+
+            with patch.object(Path, 'stat', stat), patch.object(remote.subprocess, 'run') as run:
+                exec(compile(command, '<guest-rollback>', 'exec'), {})
+            run.assert_called_once_with(['python3', str(runner), 'rollback'], check=True)
 
     def test_control_plane_success_without_guest_marker_is_failure(self):
         environment = {'GITHUB_REF':'refs/heads/main', 'GITHUB_SHA':SHA,

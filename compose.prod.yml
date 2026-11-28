@@ -78,6 +78,13 @@ services:
       target: production
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
+    command:
+      - sh
+      - -ec
+      - |
+        file=/config/alphazee-edge.Caddyfile
+        if ! test -s "$$file"; then file=/etc/caddy/Caddyfile; fi
+        exec caddy run --config "$$file" --adapter caddyfile
     ports:
       - "80:80"
       - "443:443"

@@ -131,6 +131,8 @@ jobs:
       - run: docker build --target production -t alphazee-ci-web --build-arg RELEASE_SHA="$GITHUB_SHA" frontend
       - name: Production preflight and Compose validation
         run: python3 ops/ci_packaging.py
+      - name: Rehearse release switching under checkout and refund traffic
+        run: python3 ops/tests/integration_rolling.py --build-fixtures
       - name: Browser smoke against production static image
         run: |
           docker run -d --name ci-web -p 8080:80 -e SITE_DOMAIN=:80 alphazee-ci-web
