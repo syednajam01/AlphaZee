@@ -63,6 +63,7 @@ class AdminOrderListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+    hold_review_total: int = 0
 
 
 class SupplierCreateRequest(BaseModel):

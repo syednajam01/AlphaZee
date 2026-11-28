@@ -212,6 +212,8 @@ class OrderResponseSchema(BaseModel):
     utm_campaign: Optional[str] = None
     customer_notes: Optional[str] = None
     payment_deadline_at: Optional[datetime] = None
+    unconfirmed_hold_expires_at: Optional[datetime] = None
+    hold_released_at: Optional[datetime] = None
     payment_instructions_sent_at: Optional[datetime] = None
     payment_instructions_channel: Optional[str] = None
     payment_verified_at: Optional[datetime] = None

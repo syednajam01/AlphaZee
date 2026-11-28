@@ -901,8 +901,8 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
             </button>
           ` : ''}
-          ${isBank && o.payment_review_status === 'required' ? `
-            <button class="ord-action-btn is-amber btn-resolve-payment" data-order-id="${o.id}" data-tooltip="Resolve expired bank review" aria-label="Resolve expired bank review" title="Resolve expired bank review">
+          ${isBank && o.order_status === 'confirmed' && o.payment_status === 'pending' ? `
+            <button class="ord-action-btn is-amber btn-resolve-payment" data-order-id="${o.id}" data-tooltip="Review funds before releasing stock" aria-label="Review funds before releasing stock" title="Review funds before releasing stock">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
             </button>
           ` : ''}
@@ -949,7 +949,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
             </button>
           ` : ''}
-          ${!isCancelled && !isDelivered && o.order_status !== 'dispatched' && o.order_status !== 'rto' && !(isBank && (isPaid || o.payment_review_status === 'required' || (o.payment_deadline_at && new Date(o.payment_deadline_at) <= new Date()))) ? `
+          ${!isCancelled && !isDelivered && o.order_status !== 'dispatched' && o.order_status !== 'rto' && !(isBank && (isPaid || o.order_status === 'confirmed' || o.payment_instructions_sent_at || o.payment_deadline_at || o.receipts?.length || o.payment_review_status === 'required')) ? `
             <button class="ord-action-btn is-rose btn-cancel-order" data-order-id="${o.id}" data-tooltip="Cancel order & release stock" aria-label="Cancel order & release stock" title="Cancel order & release stock">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
             </button>
@@ -1048,6 +1048,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       acc[o.order_status] = (acc[o.order_status] || 0) + 1;
       return acc;
     }, {});
+    statusCounts.hold_review = res.hold_review_total ?? 0;
 
     container.innerHTML = `
       <div class="ord-workspace">
@@ -1275,12 +1276,13 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
     container.querySelectorAll('.btn-resolve-payment').forEach(button => {
       button.addEventListener('click', () => {
         const orderId = button.getAttribute('data-order-id');
+        const expired = orders.find(order => order.id === orderId)?.payment_review_status === 'required';
         workflowPanel.innerHTML = `
           <form id="payment-review-form" style="margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.2);">
-            <h3>Review expired bank transfer</h3>
+            <h3>Review bank funds</h3>
             <p>Check the bank account for received or pending funds before choosing a resolution. Stock stays reserved until this review is complete.</p>
             <label><input type="checkbox" name="funds_checked" required> I checked received and pending funds</label>
-            <label>Resolution <select name="resolution" required><option value="payment_received">Payment received — verify and retain order</option><option value="release_unpaid">No payment — cancel and release stock</option></select></label>
+            <label>Resolution <select name="resolution" required>${expired ? '<option value="payment_received">Payment received — verify and retain order</option>' : ''}<option value="release_unpaid">No payment — cancel and release stock</option></select></label>
             <label>Review note <textarea name="note" required minlength="5" maxlength="500"></textarea></label>
             <button type="submit" class="btn btn-primary">Save review decision</button>
             <p class="payment-workflow-feedback" role="status"></p>

@@ -289,6 +289,16 @@ def list_admin_orders(
     db: Session = Depends(get_db),
 ) -> AdminOrderListResponse:
     base_stmt = select(Order)
+    now = datetime.now(timezone.utc)
+    has_hold = (select(StockReservation.id).join(OrderLine, OrderLine.id == StockReservation.order_line_id)
+                .where(OrderLine.order_id == Order.id, holding_predicate()).exists())
+    holds_due = (
+        Order.order_status.in_(('placed', 'confirmed')), has_hold,
+        or_(Order.placed_at <= now - timedelta(hours=settings.order_hold_review_hours),
+            Order.payment_review_status == 'required',
+            (Order.payment_status == 'pending') & (Order.payment_deadline_at <= now),
+            (Order.order_status == 'placed') & (Order.unconfirmed_hold_expires_at <= now)),
+    )
     if order_id: base_stmt = base_stmt.where(Order.id == order_id)
     if q and q.strip():
         term = '%' + q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
@@ -297,20 +307,13 @@ def list_admin_orders(
     if order_status:
         selection = order_status.strip().lower()
         if selection == 'hold_review':
-            now = datetime.now(timezone.utc)
-            has_hold = (select(StockReservation.id).join(OrderLine, OrderLine.id == StockReservation.order_line_id)
-                        .where(OrderLine.order_id == Order.id, holding_predicate()).exists())
-            base_stmt = base_stmt.where(
-                Order.order_status.in_(('placed', 'confirmed')), has_hold,
-                or_(Order.placed_at <= now - timedelta(hours=settings.order_hold_review_hours),
-                    Order.payment_review_status == 'required',
-                    (Order.payment_status == 'pending') & (Order.payment_deadline_at <= now)),
-            )
+            base_stmt = base_stmt.where(*holds_due)
         else:
             base_stmt = base_stmt.where(Order.order_status == selection)
 
     count_stmt = select(func.count()).select_from(base_stmt.subquery())
     total = db.scalar(count_stmt) or 0
+    hold_review_total = db.scalar(select(func.count()).select_from(Order).where(*holds_due)) or 0
 
     stmt = (
         base_stmt.order_by(Order.placed_at.desc(), Order.id.asc())
@@ -324,6 +327,7 @@ def list_admin_orders(
         total=total,
         page=page,
         page_size=page_size,
+        hold_review_total=hold_review_total,
     )
 
 

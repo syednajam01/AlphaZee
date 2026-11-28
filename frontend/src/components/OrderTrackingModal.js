@@ -142,10 +142,12 @@ export function createOrderTrackingModal(onClose) {
       </div>
     ` : '';
 
-    const isBankPending = order.payment_method === 'bank_transfer' && order.payment_status === 'pending';
+    const isBankPending = order.payment_method === 'bank_transfer' && order.payment_status === 'pending'
+      && order.order_status !== 'cancelled';
     const uploadReceiptHtml = isBankPending && !order.payment_instructions_sent_at ? `
       <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-sm); padding: 14px; margin-top: 16px; font-size: 0.8125rem;">
         Awaiting supplier confirmation and official payment instructions. Do not send funds yet.
+        ${order.unconfirmed_hold_expires_at ? `<p>Stock is held until ${escapeHtml(new Date(order.unconfirmed_hold_expires_at).toLocaleString())} while supplier confirmation is pending.</p>` : ''}
       </div>
     ` : isBankPending && order.bank_instructions ? `
       <div style="background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: var(--radius-sm); padding: 14px; margin-top: 16px;">
@@ -212,7 +214,7 @@ export function createOrderTrackingModal(onClose) {
           if (order.order_status === 'cancelled') {
             return `
               <div style="padding: 10px 14px; background: #FEF2F2; border: 1px solid #FCA5A5; border-radius: var(--radius-sm); color: #991B1B; font-weight: 600; font-size: 0.8125rem; margin: 12px 0;">
-                This order has been cancelled.
+                ${order.hold_released_at ? 'This order was cancelled because stock could not be confirmed in time.' : 'This order has been cancelled.'}
               </div>
             `;
           }

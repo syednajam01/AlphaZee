@@ -566,18 +566,20 @@ export function createCheckoutView(onClose) {
   let savedCheckoutContent = null;
   function renderOrderConfirmation(order) {
     const bodyContent = modal.querySelector('#checkout-body-content');
+    const cancelled = order.order_status === 'cancelled';
     savedCheckoutContent = Array.from(bodyContent.childNodes);
     const badge = modal.querySelector('#checkout-badge');
     if (badge) {
-      badge.textContent = 'Order Placed';
-      badge.className = 'badge badge-accent';
+      badge.textContent = cancelled ? 'Order Cancelled' : 'Order Placed';
+      badge.className = cancelled ? 'badge' : 'badge badge-accent';
     }
 
     const isBank = order.payment_method === 'bank_transfer';
-    const bankHtml = isBank && !order.payment_instructions_sent_at ? `
+    const bankHtml = cancelled ? '' : isBank && !order.payment_instructions_sent_at ? `
       <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-sm); padding: 16px; margin: 20px 0; font-size: 0.8125rem;">
         <strong>Awaiting supplier confirmation and payment instructions</strong>
         <p>Your order has been placed. Do not transfer funds until AlphaZee sends your official instructions. The four-hour payment window starts only after that handoff.</p>
+        ${order.unconfirmed_hold_expires_at ? `<p>Stock is held until ${escapeHtml(new Date(order.unconfirmed_hold_expires_at).toLocaleString())} while supplier confirmation is pending.</p>` : ''}
         <p>Track your order for updates or contact AlphaZee using your order number.</p>
       </div>
     ` : isBank && order.bank_instructions ? `
@@ -645,12 +647,12 @@ export function createCheckoutView(onClose) {
             <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
-        <h2 style="font-family: var(--font-family-serif); font-size: 1.5rem; font-weight: 500; margin-bottom: 4px;">Thank You for Your Order!</h2>
+        <h2 style="font-family: var(--font-family-serif); font-size: 1.5rem; font-weight: 500; margin-bottom: 4px;">${cancelled ? 'Order Cancelled' : 'Thank You for Your Order!'}</h2>
         <div style="font-size: 1rem; font-weight: 700; color: var(--color-accent); letter-spacing: 0.5px;">
           Order #${escapeHtml(order.order_number)}
         </div>
         <p style="font-size: 0.875rem; color: var(--color-text-muted); margin-top: 4px;">
-          Confirmation recorded for <strong>${escapeHtml(order.customer_phone)}</strong>.
+          ${cancelled ? (order.hold_released_at ? 'Stock could not be confirmed in time.' : 'This order is closed.') : `Confirmation recorded for <strong>${escapeHtml(order.customer_phone)}</strong>.`}
         </p>
 
         <!-- Access Code Guidance Box -->

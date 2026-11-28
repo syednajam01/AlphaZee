@@ -12,7 +12,7 @@ from app.config import settings
 from app.database import SessionLocal, new_db_engine
 from app.services.checkout_attempts import prune_checkout_abandonments
 from app.services.order_access import prune_order_access
-from app.services.orders import mark_expired_bank_orders_for_review
+from app.services.orders import mark_expired_bank_orders_for_review, release_expired_unconfirmed_hold
 from app.services.report_exports import run_order_export_once
 
 
@@ -28,6 +28,13 @@ def run_maintenance_batch():
         prune_order_access(db, now)
         prune_checkout_abandonments(db)
         mark_expired_bank_orders_for_review(db, limit=100)
+    # Release one order per transaction so checkout never waits on balances
+    # from earlier orders in the batch.
+    for _ in range(20):
+        with SessionLocal.begin() as db:
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+            if release_expired_unconfirmed_hold(db) is None:
+                break
 
 
 async def _maintenance_loop(stop: asyncio.Event):

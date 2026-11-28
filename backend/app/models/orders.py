@@ -113,6 +113,8 @@ class Order(Base):
         ),
         Index("idx_orders_payment_deadline", "payment_deadline_at"),
         Index("idx_orders_payment_review_status", "payment_review_status"),
+        Index("idx_orders_unconfirmed_hold", "unconfirmed_hold_expires_at", "id",
+              postgresql_where=text("unconfirmed_hold_expires_at IS NOT NULL AND order_status = 'placed'")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -252,6 +254,9 @@ class Order(Base):
         nullable=True,
     )
     """Four-hour deadline for bank transfer customers to submit payment proof."""
+
+    unconfirmed_hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    hold_released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     payment_instructions_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payment_instructions_channel: Mapped[str | None] = mapped_column(String(32), nullable=True)

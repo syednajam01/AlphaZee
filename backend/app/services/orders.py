@@ -229,6 +229,7 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
         raise ValueError('Order total changed. Review a fresh delivery quote before confirming.')
 
     # 3. Create Order Header
+    placed_at = _utcnow()
     order = Order(
         order_number=generate_order_number(),
         customer_name=order_data.customer_name.strip(),
@@ -242,6 +243,9 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
         payment_method=order_data.payment_method,
         payment_status="pending",
         order_status="placed",
+        placed_at=placed_at,
+        unconfirmed_hold_expires_at=(placed_at + timedelta(hours=settings.order_hold_review_hours)
+                                    if order_data.payment_method == 'bank_transfer' else None),
         subtotal_minor=subtotal_minor,
         discount_amount_minor=discount_amount_minor,
         coupon_code_snapshot=applied_coupon_code,
@@ -516,20 +520,71 @@ def mark_expired_bank_orders_for_review(db: Session, *, limit: int | None = None
     return expired_orders
 
 
+def release_expired_unconfirmed_hold(db: Session) -> uuid.UUID | None:
+    """Cancel one app-created bank order with no evidence of payment or fulfillment."""
+    now = _utcnow()
+    reservations = select(StockReservation.id).join(OrderLine, OrderLine.id == StockReservation.order_line_id).where(
+        OrderLine.order_id == Order.id,
+    )
+    order_id = db.scalar(select(Order.id).where(
+        Order.order_status == 'placed',
+        Order.payment_method == 'bank_transfer',
+        Order.payment_status == 'pending',
+        Order.unconfirmed_hold_expires_at <= now,
+        Order.hold_released_at.is_(None),
+        Order.payment_review_status == 'none',
+        Order.payment_instructions_sent_at.is_(None),
+        Order.payment_instructions_reference.is_(None),
+        Order.payment_instructions_sent_by_user_id.is_(None),
+        Order.payment_bank_name_snapshot.is_(None),
+        Order.payment_account_title_snapshot.is_(None),
+        Order.payment_account_number_snapshot.is_(None),
+        Order.payment_iban_snapshot.is_(None),
+        Order.payment_deadline_at.is_(None),
+        Order.payment_verified_at.is_(None),
+        Order.payment_verified_by_user_id.is_(None),
+        Order.supplier_confirmed_at.is_(None),
+        Order.supplier_picked_up_at.is_(None),
+        ~Order.receipts.any(),
+        ~Order.shipments.any(),
+        reservations.where(StockReservation.stage == 'held').exists(),
+        ~reservations.where(StockReservation.stage.not_in(('held', 'cancelled'))).exists(),
+    ).order_by(Order.unconfirmed_hold_expires_at, Order.id).limit(1).with_for_update(skip_locked=True))
+    if order_id is None:
+        return None
+    order = cancel_order(db, order_id=order_id)
+    order.hold_released_at = now
+    db.flush()
+    return order_id
+
+
 def resolve_payment_review(db: Session, *, order_id: uuid.UUID, actor_user_id: uuid.UUID,
                            resolution: str, note: str, funds_checked: bool) -> Order:
     order = _locked_order(db, order_id)
-    if (order.payment_method != 'bank_transfer' or order.payment_review_status != 'required'
-            or order.order_status != 'confirmed' or not funds_checked or len(note.strip()) < 5):
-        raise ValueError('Review requires an expired active bank order, confirmed funds check, and a note.')
     if resolution not in {'payment_received', 'release_unpaid'}:
         raise ValueError('Choose payment_received or release_unpaid.')
+    expected_status = 'released_unpaid' if resolution == 'release_unpaid' else 'resolved_paid'
+    if (order.payment_method == 'bank_transfer' and order.payment_review_status == expected_status
+            and funds_checked and order.payment_review_note == note.strip()
+            and order.payment_reviewed_by_user_id == actor_user_id):
+        return order
+    # Owners may have shared a preview outside the app. Cancelling a confirmed
+    # bank order requires a funds check, even before the recorded deadline.
+    early_release = resolution == 'release_unpaid' and order.payment_review_status == 'none'
+    if (order.payment_method != 'bank_transfer' or order.order_status != 'confirmed'
+            or (order.payment_review_status != 'required' and not early_release)
+            or not funds_checked or len(note.strip()) < 5):
+        raise ValueError('Review requires a confirmed bank order, confirmed funds check, and a note.')
     if resolution == 'payment_received':
         verify_bank_payment(db, order_id=order.id, verified_by_user_id=actor_user_id, allow_review=True)
         order.payment_review_status = 'resolved_paid'
     else:
         if order.payment_status != 'pending':
             raise ValueError('Stock cannot be released for an order with verified payment.')
+        if early_release:
+            order.payment_review_status = 'required'
+            order.payment_review_started_at = _utcnow()
+            db.flush()
         cancel_order(db, order_id=order.id, review_release=True)
         order.payment_review_status = 'released_unpaid'
     order.payment_reviewed_at = _utcnow()
@@ -558,9 +613,11 @@ def cancel_order(
     if order.payment_method == 'bank_transfer':
         if order.payment_status == 'verified':
             raise OrderNotCancellableError('Verified bank payments require the refund workflow before stock release.')
-        review_due = bool(order.payment_deadline_at and order.payment_deadline_at <= _utcnow())
-        if (order.payment_review_status == 'required' or review_due) and not review_release:
-            raise OrderNotCancellableError('Expired bank transfers require explicit payment review before releasing stock.')
+        review_due = (order.order_status == 'confirmed' or order.payment_instructions_sent_at is not None
+                      or order.payment_deadline_at is not None or order.payment_review_status == 'required'
+                      or bool(order.receipts))
+        if review_due and not review_release:
+            raise OrderNotCancellableError('Bank orders with possible payment require an explicit funds review before releasing stock.')
         if review_release and order.payment_review_status != 'required':
             raise OrderNotCancellableError('Review release requires a pending payment review.')
 
@@ -582,7 +639,7 @@ def cancel_order(
             StockReservation.order_line_id.in_([line.id for line in order.lines if line.fulfillment_kind == 'original']),
             StockReservation.stage.in_(["held", "confirmed", "dispatched"]),
         )
-    )
+    ).order_by(StockReservation.supplier_variant_id, StockReservation.id)
     reservations = db.scalars(stmt).all()
     for res in reservations:
         transition_reservation_stage(db, reservation_id=res.id, new_stage="cancelled")

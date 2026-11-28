@@ -143,7 +143,7 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
     ]
 
     bank_instructions = None
-    if (order.payment_method == 'bank_transfer' and order.payment_instructions_sent_at
+    if (order.payment_method == 'bank_transfer' and order.order_status != 'cancelled' and order.payment_instructions_sent_at
             and all((order.payment_bank_name_snapshot, order.payment_account_title_snapshot,
                      order.payment_account_number_snapshot, order.payment_iban_snapshot))):
         bank_instructions = BankInstructionsSchema(
@@ -179,6 +179,9 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
         utm_campaign=order.utm_campaign,
         customer_notes=order.customer_notes,
         payment_deadline_at=order.payment_deadline_at,
+        unconfirmed_hold_expires_at=(order.unconfirmed_hold_expires_at
+                                    if order.order_status == 'placed' and order.payment_status == 'pending' else None),
+        hold_released_at=order.hold_released_at,
         payment_instructions_sent_at=order.payment_instructions_sent_at,
         payment_instructions_channel=order.payment_instructions_channel,
         payment_verified_at=order.payment_verified_at,
