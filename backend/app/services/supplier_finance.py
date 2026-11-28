@@ -21,6 +21,7 @@ from app.models.supplier_finance import (
     LedgerDirection,
     LedgerEntryType,
     PayableTrigger,
+    SUPPLIER_CASH_REFERENCE_INDEX,
     SupplierAgreement,
     SupplierLedgerEntry,
     SupplierPaymentAllocation,
@@ -41,6 +42,33 @@ from app.schemas.supplier_finance import (
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _normalized_cash_reference(reference):
+    return func.lower(func.regexp_replace(reference, '^[[:space:]]+|[[:space:]]+$', '', 'g'))
+
+
+def _insert_supplier_cash_entry(db: Session, entry: SupplierLedgerEntry) -> None:
+    """Apply the cash reference rule while the caller holds the supplier lock."""
+    if not entry.reference.strip():
+        raise HTTPException(422, 'Enter the transaction or voucher reference from the payment evidence.')
+    entry_types = (('refund_received',) if entry.entry_type == 'refund_received' else ('payment', 'advance'))
+    conflict = 'This cash movement reference is already posted for this supplier. Review the existing entry.'
+    prior = db.scalar(select(SupplierLedgerEntry.id).where(
+        SupplierLedgerEntry.supplier_id == entry.supplier_id,
+        SupplierLedgerEntry.entry_type.in_(entry_types),
+        SupplierLedgerEntry.status == 'posted',
+        _normalized_cash_reference(SupplierLedgerEntry.reference) == _normalized_cash_reference(entry.reference),
+    ).limit(1))
+    if prior is not None:
+        raise HTTPException(409, conflict)
+    db.add(entry)
+    try:
+        db.flush()
+    except IntegrityError as error:
+        if getattr(getattr(error.orig, 'diag', None), 'constraint_name', None) == SUPPLIER_CASH_REFERENCE_INDEX:
+            raise HTTPException(409, conflict) from error
+        raise
 
 
 def get_or_create_supplier_agreement(db: Session, supplier_id: uuid.UUID) -> SupplierAgreement:
@@ -317,7 +345,12 @@ def reverse_ledger_entry(
     Immutably reverse a posted ledger entry by generating an opposing adjustment.
     Never alters or deletes the historical original entry.
     """
-    entry = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.id == entry_id).with_for_update())
+    supplier_id = db.scalar(select(SupplierLedgerEntry.supplier_id).where(SupplierLedgerEntry.id == entry_id))
+    if supplier_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ledger entry {entry_id} not found")
+    db.scalar(select(Supplier.id).where(Supplier.id == supplier_id).with_for_update())
+    entry = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.id == entry_id).with_for_update()
+                      .execution_options(populate_existing=True))
     if not entry:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ledger entry {entry_id} not found")
 
@@ -360,7 +393,7 @@ def reverse_ledger_entry(
         order_id=entry.order_id,
         order_line_id=entry.order_line_id,
         shipment_id=entry.shipment_id,
-        reference=f"Reversal of {entry.reference}",
+        reference=f"Reversal of {entry.reference}"[:120],
         effective_date=date.today(),
         status="posted",
         reversal_entry_id=entry.id,
@@ -550,8 +583,7 @@ def post_supplier_payment(
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )
-    db.add(payment_entry)
-    db.flush()
+    _insert_supplier_cash_entry(db, payment_entry)
 
     created_allocations: list[SupplierPaymentAllocation] = []
     remaining_payment_minor = payload.amount_minor
@@ -700,8 +732,7 @@ def post_supplier_advance(
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )
-    db.add(advance_entry)
-    db.flush()
+    _insert_supplier_cash_entry(db, advance_entry)
     db.commit()
     db.refresh(advance_entry)
     return advance_entry
@@ -822,8 +853,7 @@ def post_supplier_refund(
         recorded_by_user_id=actor_id,
         recorded_at=_utcnow(),
     )
-    db.add(refund_entry)
-    db.flush()
+    _insert_supplier_cash_entry(db, refund_entry)
     db.commit()
     db.refresh(refund_entry)
     return refund_entry

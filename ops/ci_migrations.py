@@ -59,6 +59,43 @@ def verify_checkout_guard(engine):
     print('PASS: migrated database fences abandoned, expired and cross-session order inserts')
 
 
+def seed_legacy_supplier_references(engine):
+    with engine.begin() as connection:
+        supplier = connection.scalar(text("""
+            INSERT INTO suppliers (name, slug, status)
+            VALUES ('SAMPLE Reference Review', 'sample-reference-review', 'active') RETURNING id
+        """))
+        connection.execute(text("""
+            INSERT INTO supplier_ledger_entries
+                (supplier_id, entry_type, amount_minor, direction, reference, effective_date)
+            VALUES (:supplier, 'payment', 5000, 'debit', 'SAMPLE-MOVEMENT-1', CURRENT_DATE),
+                   (:supplier, 'advance', 6000, 'debit', ' sample-movement-1 ', CURRENT_DATE)
+        """), {'supplier': supplier})
+    return supplier
+
+
+def verify_supplier_cash_reference_migration(engine, supplier):
+    with engine.begin() as connection:
+        rows = connection.execute(text("""
+            SELECT amount_minor, reference, legacy_duplicate_reference FROM supplier_ledger_entries
+            WHERE supplier_id = :supplier ORDER BY amount_minor
+        """), {'supplier': supplier}).all()
+        assert [tuple(row[:2]) for row in rows] == [(5000, 'SAMPLE-MOVEMENT-1'), (6000, ' sample-movement-1 ')]
+        assert sorted(row[2] for row in rows) == [False, True]
+        try:
+            with connection.begin_nested():
+                connection.execute(text("""
+                    INSERT INTO supplier_ledger_entries
+                        (supplier_id, entry_type, amount_minor, direction, reference, effective_date)
+                    VALUES (:supplier, 'advance', 1000, 'debit', 'sample-movement-1', CURRENT_DATE)
+                """), {'supplier': supplier})
+        except IntegrityError as error:
+            assert error.orig.diag.constraint_name == 'uq_supplier_ledger_cash_reference'
+        else:
+            raise AssertionError('The migrated database allowed another legacy cash reference')
+    print('PASS: legacy cash entries retained their original amounts and references and an old-style duplicate was rejected')
+
+
 def main():
     url = make_url(os.environ['DATABASE_URL'])
     if url.host not in {'127.0.0.1', 'localhost'} or url.query or url.get_backend_name() != 'postgresql':
@@ -78,11 +115,14 @@ def main():
     def migrate(*args):
         subprocess.run([sys.executable, '-m', 'alembic', *args], cwd=ROOT / 'backend', env=env, check=True)
     try:
-        migrate('upgrade', 'head')
+        migrate('upgrade', '42eb61a35c79')
         engine = create_engine(target)
+        supplier = seed_legacy_supplier_references(engine)
+        migrate('upgrade', 'head')
         with engine.connect() as connection:
             assert connection.scalar(text('SELECT version_num FROM alembic_version')) == heads[0]
         verify_checkout_guard(engine)
+        verify_supplier_cash_reference_migration(engine, supplier)
         engine.dispose()
         # Reversible vendor/finance upgrade path, never a production downgrade.
         migrate('downgrade', '6e4a2b8d0c1f')
