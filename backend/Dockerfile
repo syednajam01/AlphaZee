@@ -22,6 +22,7 @@ COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app app ./app
 COPY --chown=app:app scripts ./scripts
+RUN python -m pip check && python -m pip uninstall --yes pip
 USER app
 
 HEALTHCHECK --interval=20s --timeout=5s --start-period=20s --retries=3 \

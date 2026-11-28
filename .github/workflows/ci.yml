@@ -122,13 +122,15 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9 -color
   packaging:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - run: docker build -t alphazee-ci-api --build-arg RELEASE_SHA="$GITHUB_SHA" backend
       - run: docker build --target production -t alphazee-ci-web --build-arg RELEASE_SHA="$GITHUB_SHA" frontend
+      - name: Scan the production images for known advisories
+        run: python3 ops/scan_release_images.py
       - name: Production preflight and Compose validation
         run: python3 ops/ci_packaging.py
       - name: Rehearse release switching under checkout and refund traffic
