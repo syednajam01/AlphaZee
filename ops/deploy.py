@@ -14,6 +14,7 @@ import platform
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -226,12 +227,55 @@ class Deployer:
 
     def snapshot_environment(self, directory):
         path = Path(directory) / '.env.snapshot'
-        shutil.copyfile(self.environment, path)
+        original = self.environment.read_bytes()
+        path.write_bytes(original)
         path.chmod(0o600)
-        return {'env_file': str(path), 'env_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        return {'env_file': str(path), 'env_sha256': hashlib.sha256(original).hexdigest()}
+
+    def snapshot_database_role_environment(self, directory):
+        snapshot = self.snapshot_environment(directory)
+        path = Path(snapshot['env_file'])
+        original = path.read_bytes()
+        keys = (b'MIGRATION_DATABASE_URL', b'RUNTIME_DATABASE_URL')
+        declared = [key for key in keys if re.search(rb'(?m)^[ \t]*(?:export[ \t]+)?' + key + rb'[ \t]*=', original)]
+        if declared:
+            if len(declared) != len(keys):
+                raise DeploymentError('Set both database role URLs together or let the release provision both.')
+            return snapshot
+
+        credentials = self.state / 'database-roles.env'
+        if credentials.is_symlink():
+            raise DeploymentError('Generated database role configuration must be a private regular file.')
+        if not credentials.exists():
+            database = self.live('exec', '-T', 'db', 'sh', '-c', 'printf %s "$POSTGRES_DB"')
+            if not re.fullmatch('[a-zA-Z0-9_]{1,63}', database):
+                raise DeploymentError('Configure individual database role URLs for this database name.')
+            with TemporaryDirectory(dir=self.state) as temporary:
+                filename = Path(temporary) / 'roles.env'
+                suffix = secrets.token_hex(6)
+                with filename.open('x', encoding='ascii') as stream:
+                    filename.chmod(0o600)
+                    for key, role in zip(keys, ('alphazee_migrate', 'alphazee_runtime')):
+                        stream.write(f'{key.decode()}=postgresql://{role}_{suffix}:{secrets.token_urlsafe(32)}'
+                                     f'@db:5432/{database}\n')
+                filename.replace(credentials)
+        if not credentials.is_file() or (os.name == 'posix' and (
+                credentials.stat().st_uid != os.geteuid() or credentials.stat().st_mode & 0o077)):
+            raise DeploymentError('Generated database role configuration must be owned by the deployment account and private.')
+        supplement = credentials.read_bytes()
+        with path.open('ab') as stream:
+            stream.write(b'\n' + supplement)
+        snapshot['database_roles_sha256'] = hashlib.sha256(supplement).hexdigest()
+        return snapshot
 
     def can_restore(self, current_head, target, compatible):
         # Do not silently reopen checkout or restore old bank credentials after a deliberate config change.
+        role_digest = target.get('database_roles_sha256')
+        if role_digest:
+            credentials = self.state / 'database-roles.env'
+            if (credentials.is_symlink() or not credentials.is_file()
+                    or hashlib.sha256(credentials.read_bytes()).hexdigest() != role_digest):
+                return False
         return (hashlib.sha256(self.environment.read_bytes()).hexdigest() == target.get('env_sha256')
                 and rollback_allowed(current_head, target['head'], compatible))
 
@@ -699,7 +743,10 @@ class Deployer:
         catalog_worker = self.config.get('catalog_upload_worker_enabled') is True
         files = [str(directory / 'compose.prod.yml'), str(self.override(
             directory, manifest['api'], manifest['web'], catalog_worker, media_decoders=True))]
-        environment = self.snapshot_environment(directory)
+        candidate_compose = directory / 'compose.prod.yml'
+        environment = (self.snapshot_database_role_environment(directory)
+                       if candidate_compose.exists() and 'MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?' in
+                       candidate_compose.read_text(encoding='utf-8') else self.snapshot_environment(directory))
         self.compose(files, 'config', '--quiet', env_file=environment['env_file'])
         backup = self.backup(manifest['sha'])
         # run always creates a new container; never reuse a stale completed migrate job.

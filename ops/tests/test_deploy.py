@@ -69,6 +69,33 @@ class ReleaseTransaction(unittest.TestCase):
         self.external.assert_not_called()
         self.deployer.backup.assert_not_called()
 
+    def test_first_role_release_keeps_host_environment_and_rollback_available(self):
+        self.deployer.live = Mock(return_value='sample_database')
+        original = self.deployer.environment.read_bytes()
+        first = self.deployer.snapshot_database_role_environment(self.release)
+        generated = (self.root / 'database-roles.env').read_bytes()
+        self.assertEqual(self.deployer.environment.read_bytes(), original)
+        self.assertEqual(Path(first['env_file']).read_bytes(), original + b'\n' + generated)
+        self.assertIn(b'MIGRATION_DATABASE_URL=postgresql://alphazee_migrate_', generated)
+        self.assertIn(b'RUNTIME_DATABASE_URL=postgresql://alphazee_runtime_', generated)
+        self.assertTrue(self.deployer.can_restore(HEAD, self.previous, []))
+        self.assertTrue(self.deployer.can_restore(HEAD, dict(first, head=HEAD), []))
+        self.assertEqual(self.deployer.snapshot_database_role_environment(self.release), first)
+        self.deployer.live.assert_called_once()
+        (self.root / 'database-roles.env').write_bytes(b'changed')
+        self.assertFalse(self.deployer.can_restore(HEAD, dict(first, head=HEAD), []))
+
+    def test_explicit_database_roles_take_precedence_and_partial_config_is_rejected(self):
+        self.deployer.live = Mock()
+        self.deployer.environment.write_text('MIGRATION_DATABASE_URL=fixture-one\n')
+        with self.assertRaisesRegex(deploy.DeploymentError, 'both database role URLs'):
+            self.deployer.snapshot_database_role_environment(self.release)
+        self.deployer.environment.write_text('MIGRATION_DATABASE_URL=fixture-one\nRUNTIME_DATABASE_URL=fixture-two\n')
+        snapshot = self.deployer.snapshot_database_role_environment(self.release)
+        self.assertEqual(Path(snapshot['env_file']).read_bytes(), self.deployer.environment.read_bytes())
+        self.assertFalse((self.root / 'database-roles.env').exists())
+        self.deployer.live.assert_not_called()
+
     def test_backup_failure_prevents_migration_and_activation(self):
         self.deployer.backup.side_effect = deploy.DeploymentError('Backup failed')
         with self.assertRaises(deploy.DeploymentError):
