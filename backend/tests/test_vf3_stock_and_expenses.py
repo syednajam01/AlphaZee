@@ -22,6 +22,7 @@ from app.models.business_expenses import BusinessExpense
 from app.schemas.business_expenses import BusinessExpenseCreate
 from app.schemas.owner_catalog import ProductCreate, ProductUpdate, VariantEdit
 from app.services.business_expenses import (
+    ExpenseCommandConflict,
     create_business_expense,
     get_business_expenses,
     get_expense_summary,
@@ -393,6 +394,7 @@ def test_create_business_expense_and_validation(db_session):
     """Business expenses validate positive amounts, authorized categories, and payee non-empty."""
     # Valid expense
     payload = BusinessExpenseCreate(
+        idempotency_key='SAMPLE-expense-retry',
         category="packaging",
         amount_minor=150000,  # PKR 1,500
         incurred_date=date(2026, 10, 20),
@@ -409,6 +411,9 @@ def test_create_business_expense_and_validation(db_session):
     assert expense.category == "packaging"
     assert expense.amount_minor == 150000
     assert expense.payee == "Premier Box Supplies"
+    assert create_business_expense(db_session, payload).id == expense.id
+    with pytest.raises(ExpenseCommandConflict):
+        create_business_expense(db_session, payload.model_copy(update={'amount_minor': 150001}))
 
     # Invalid category
     with pytest.raises(ValueError):

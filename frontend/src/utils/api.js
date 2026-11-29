@@ -94,6 +94,12 @@ export class ApiError extends Error {
   }
 }
 
+function uploadTimeoutMessage(status) {
+  if (status === 408 || status === 504) {
+    return 'Upload timed out. Check whether the file was saved before retrying.';
+  }
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
   const headers = {
@@ -134,12 +140,14 @@ async function request(endpoint, options = {}) {
         // Response was not JSON
       }
       const detail = errorData?.detail;
-      const message = typeof detail === 'string' ? detail : detail?.message || `API request failed: ${res.status} ${res.statusText}`;
+      const uploadMessage = options.body instanceof FormData ? uploadTimeoutMessage(res.status) : undefined;
+      const message = typeof detail === 'string' ? detail
+        : detail?.message || uploadMessage || `API request failed: ${res.status} ${res.statusText}`;
       throw new ApiError(message, res.status, errorData);
     }
 
     const data = res.status === 204 ? null : await res.json();
-    if (!['GET','HEAD','OPTIONS'].includes(method) && (/^\/admin\/(products|collections|media|suppliers|inventory)(\/|$)/.test(endpoint)
+    if (!['GET','HEAD','OPTIONS'].includes(method) && !endpoint.startsWith('/admin/media/uploads') && (/^\/admin\/(products|collections|media|suppliers|inventory)(\/|$)/.test(endpoint)
       || /^\/vendor\/stock\/\d+\/(count|shortage)$/.test(endpoint))) {
       try { window.localStorage?.setItem('alphazee_catalog_changed', `${Date.now()}-${Math.random()}`); } catch {}
       if (typeof window !== 'undefined') window.dispatchEvent?.(new Event('alphazee:catalog-change'));
@@ -201,6 +209,80 @@ export function reorderAdminHeroSlides(payload) { return ownerCatalogWrite('/adm
 export function deleteAdminHeroSlide(id, expectedVersion) { return ownerCatalogWrite(`/admin/media/hero/slides/${encodeURIComponent(id)}/delete`, { expected_version: expectedVersion }); }
 
 // Let the browser set multipart boundaries; transport completion still awaits server acceptance.
+export async function uploadCatalogMedia(file, { signal, onProgress, onProcessing } = {}) {
+  if (!globalThis.crypto?.randomUUID) return uploadOwnerMedia(file, { signal, onProgress });
+  const storageKey = `alphazee.media-upload:${JSON.stringify([file.name, file.size, file.lastModified])}`;
+  const newId = () => crypto.randomUUID().replaceAll('-', '');
+  let uploadId;
+  try { uploadId = window.localStorage.getItem(storageKey); } catch {}
+  if (!/^[a-f0-9]{32}$/.test(uploadId ?? '')) uploadId = newId();
+  const save = id => {
+    try {
+      if (id) window.localStorage.setItem(storageKey, id);
+      else window.localStorage.removeItem(storageKey);
+    } catch {}
+  };
+  const begin = () => request('/admin/media/uploads', {
+    method: 'POST', signal, body: JSON.stringify({ upload_id: uploadId, filename: file.name, size: file.size }),
+  });
+  const wait = async milliseconds => {
+    await new Promise(resolve => setTimeout(resolve, milliseconds));
+    signal?.throwIfAborted();
+  };
+  save(uploadId);
+  let session;
+  try {
+    session = await begin();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.status === 404) {
+      save(null);
+      return uploadOwnerMedia(file, { signal, onProgress });
+    }
+    if (error.status !== 410 && error.status !== 409) throw error;
+    uploadId = newId();
+    save(uploadId);
+    session = await begin();
+  }
+  const endpoint = `/admin/media/uploads/${uploadId}`;
+  if (session.state === 'uploading') {
+    const staged = new Set(session.staged_blocks);
+    for (let offset = 0, index = 0; offset < file.size; offset += session.block_size, index++) {
+      signal?.throwIfAborted();
+      const blockId = index.toString(16).padStart(8, '0');
+      const end = Math.min(offset + session.block_size, file.size);
+      if (!staged.has(blockId)) {
+        const block = file.slice(offset, end);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const url = new URL(session.url);
+            url.searchParams.set('comp', 'block');
+            url.searchParams.set('blockid', btoa(blockId));
+            const result = await fetch(url, { method: 'PUT', body: block, signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+            if (!result.ok) throw new ApiError('Azure rejected this upload block', result.status);
+            break;
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (attempt === 2) throw new ApiError('Upload interrupted. Retry to resume from the saved blocks.');
+            if (error.status === 403) session = await begin();
+            await wait(500 * 2 ** attempt);
+          }
+        }
+      }
+      onProgress?.(Math.round(end / file.size * 100));
+    }
+    session = await request(`${endpoint}/complete`, { method: 'POST', signal });
+  }
+  while (session.state === 'queued' || session.state === 'processing') {
+    onProcessing?.();
+    await wait(2000);
+    session = await request(endpoint, { signal, cache: 'no-store' });
+  }
+  save(null);
+  if (session.state !== 'ready' || !session.asset?.id) throw new ApiError(session.failure_reason || 'Media processing failed');
+  return session.asset;
+}
+
 export function uploadOwnerMedia(file, { signal, onProgress } = {}) {
   const body = new FormData();
   body.append('file', file);
@@ -223,7 +305,9 @@ export function uploadOwnerMedia(file, { signal, onProgress } = {}) {
         else {
           if (xhr.status === 401) forgetOwnerSession();
           const detail = data?.detail;
-          reject(new ApiError(typeof detail === 'string' ? detail : detail?.message || 'Upload could not be accepted', xhr.status, data));
+          const message = typeof detail === 'string' ? detail
+            : detail?.message || uploadTimeoutMessage(xhr.status) || 'Upload could not be accepted';
+          reject(new ApiError(message, xhr.status, data));
         }
       };
       xhr.onerror = () => { finish(); reject(new ApiError('Upload connection failed. Check the library before retrying.', 0)); };
@@ -298,17 +382,26 @@ export function fetchProductById(id, { signal = null } = {}) {
  * @returns {Promise<Object>} Created order details
  */
 export async function submitOrder(orderData, idempotencyKey = null) {
-  const pending = getPendingCheckoutAttempt();
   const body = JSON.stringify(orderData);
-  if (pending && JSON.stringify(pending.payload) !== body) {
-    throw new ApiError('A previous checkout may have succeeded. Retry that submission before changing the order.', 409);
-  }
-  const effectiveIdemp = pending?.key || idempotencyKey || orderData.idempotency_key || newCheckoutKey();
-  const attempt = pending || { key: effectiveIdemp, payload: orderData };
-  // The cookie exists before the order request, so a lost response can be
-  // retried with the same browser identity and exact payload after reload.
-  await request('/orders/checkout-session', { cache: 'no-store' });
-  savePendingCheckoutAttempt(attempt);
+  const reserveAttempt = async () => {
+    const pending = getPendingCheckoutAttempt();
+    if (pending?.payload && JSON.stringify(pending.payload) !== body) {
+      throw new ApiError('A previous checkout may have succeeded. Retry that submission before changing the order.', 409);
+    }
+    // Keep both cookie creation and reservation under the browser-wide lock.
+    const session = await request('/orders/checkout-session', { cache: 'no-store' });
+    const key = pending?.key || idempotencyKey || orderData.idempotency_key || session?.attempt_key || newCheckoutKey();
+    const signature = await hashCommand(`${key}:${body}`);
+    if (pending?.signature && signature && pending.signature !== signature) {
+      throw new ApiError('A previous checkout may have succeeded. Recover that submission before changing the order.', 409);
+    }
+    savePendingCheckoutAttempt({ key, signature, payload: orderData });
+    return key;
+  };
+  const locks = globalThis.navigator?.locks;
+  const effectiveIdemp = locks
+    ? await locks.request(PENDING_CHECKOUT_KEY, reserveAttempt)
+    : await reserveAttempt();
   try {
     const order = await request('/orders', {
     method: 'POST',
@@ -318,16 +411,27 @@ export async function submitOrder(orderData, idempotencyKey = null) {
     },
     body,
     });
-    clearPendingCheckoutAttempt();
+    clearPendingCheckoutAttempt(effectiveIdemp);
     return order;
   } catch (error) {
-    if (error instanceof ApiError && [400, 409, 422].includes(error.status)) clearPendingCheckoutAttempt();
+    if (error instanceof ApiError && ([400, 422].includes(error.status) ||
+        (error.status === 409 && (['checkout_attempt_closed', 'insufficient_stock'].includes(error.data?.detail?.code) ||
+          error.message.startsWith('Unable to place order: Insufficient stock'))))) {
+      clearPendingCheckoutAttempt(effectiveIdemp);
+    }
     throw error;
   }
 }
 
 const PENDING_CHECKOUT_KEY = 'alphazee_pending_checkout';
+const SHARED_CHECKOUT_KEY = 'alphazee_pending_checkout_id';
 let memoryPendingCheckout = null;
+
+async function hashCommand(value) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 function newCheckoutKey() {
   const bytes = new Uint8Array(24);
@@ -336,30 +440,64 @@ function newCheckoutKey() {
 }
 
 export function getPendingCheckoutAttempt() {
+  let shared;
+  try { shared = JSON.parse(globalThis.window?.localStorage?.getItem(SHARED_CHECKOUT_KEY) || 'null'); } catch {}
+  const sharedKey = shared?.key;
   try {
     const stored = globalThis.window?.sessionStorage?.getItem(PENDING_CHECKOUT_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
-      if (typeof parsed.key === 'string' && parsed.payload && typeof parsed.payload === 'object') return parsed;
+      if (typeof parsed.key === 'string' && parsed.payload && typeof parsed.payload === 'object'
+          && (!sharedKey || sharedKey === parsed.key)) return parsed;
     }
   } catch {}
-  return memoryPendingCheckout;
+  if (memoryPendingCheckout && (!sharedKey || memoryPendingCheckout.key === sharedKey)) return memoryPendingCheckout;
+  return sharedKey ? shared : null;
 }
 
 function savePendingCheckoutAttempt(attempt) {
   memoryPendingCheckout = attempt;
   try { globalThis.window?.sessionStorage?.setItem(PENDING_CHECKOUT_KEY, JSON.stringify(attempt)); } catch {}
+  try {
+    globalThis.window?.localStorage?.setItem(SHARED_CHECKOUT_KEY, JSON.stringify({ key: attempt.key, signature: attempt.signature }));
+  } catch {}
 }
 
-function clearPendingCheckoutAttempt() {
-  memoryPendingCheckout = null;
-  try { globalThis.window?.sessionStorage?.removeItem(PENDING_CHECKOUT_KEY); } catch {}
+function clearPendingCheckoutAttempt(key) {
+  if (memoryPendingCheckout?.key === key) memoryPendingCheckout = null;
+  try {
+    const storage = globalThis.window?.sessionStorage;
+    if (JSON.parse(storage?.getItem(PENDING_CHECKOUT_KEY) || 'null')?.key === key) storage.removeItem(PENDING_CHECKOUT_KEY);
+  } catch {}
+  try {
+    const storage = globalThis.window?.localStorage;
+    if (JSON.parse(storage?.getItem(SHARED_CHECKOUT_KEY) || 'null')?.key === key) storage.removeItem(SHARED_CHECKOUT_KEY);
+  } catch {}
 }
 
 export async function recoverPendingOrder() {
   const attempt = getPendingCheckoutAttempt();
   if (!attempt) return null;
-  return submitOrder(attempt.payload, attempt.key);
+  const order = await request('/orders/recover', {
+    method: 'POST', headers: { 'Idempotency-Key': attempt.key },
+  });
+  clearPendingCheckoutAttempt(attempt.key);
+  return order;
+}
+
+export async function abandonPendingOrder(attemptKey) {
+  const abandon = async () => {
+    if (getPendingCheckoutAttempt()?.key !== attemptKey) {
+      throw new ApiError('The previous checkout changed. Check its status before placing another order.');
+    }
+    const order = await request('/orders/abandon', {
+      method: 'POST', headers: { 'Idempotency-Key': attemptKey },
+    });
+    clearPendingCheckoutAttempt(attemptKey);
+    return order;
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(PENDING_CHECKOUT_KEY, abandon) : abandon();
 }
 
 /**
@@ -376,6 +514,13 @@ export async function uploadReceipt(orderNumber, receiptData) {
     },
     body: JSON.stringify(receiptData),
   });
+}
+
+export function uploadReceiptFile(orderNumber, file, bankReference) {
+  const body = new FormData();
+  body.append('file', file);
+  if (bankReference) body.append('bank_reference', bankReference);
+  return request(`/orders/${encodeURIComponent(orderNumber)}/receipt-file`, { method: 'POST', body });
 }
 
 /**
@@ -717,11 +862,7 @@ export async function fetchSupplierLedgerSummary(supplierId) {
  * @param {Object} payload { amount_minor, reference, effective_date, notes }
  */
 export async function postSupplierManualCharge(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/charge`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/charge`, payload);
 }
 
 /**
@@ -730,11 +871,7 @@ export async function postSupplierManualCharge(supplierId, payload) {
  * @param {Object} payload { amount_minor, reference, effective_date, notes }
  */
 export async function postSupplierCreditNote(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/credit-note`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/credit-note`, payload);
 }
 
 /**
@@ -797,17 +934,45 @@ export async function applySupplierOpeningBalance(supplierId, payload) {
   });
 }
 
+const pendingFinanceCommands = new Map();
+
+async function postFinanceCommand(endpoint, payload) {
+  if (payload.idempotency_key) return ownerCatalogWrite(endpoint, payload);
+
+  const identity = JSON.stringify([endpoint, payload]);
+  const digest = await hashCommand(identity);
+  const storageKey = digest && `alphazee_finance_command_${digest}`;
+  const reserveKey = () => {
+    let key = pendingFinanceCommands.get(identity);
+    if (storageKey) {
+      try { key = globalThis.localStorage.getItem(storageKey) || key; } catch {}
+    }
+    key ||= newCheckoutKey();
+    pendingFinanceCommands.set(identity, key);
+    if (storageKey) {
+      try { globalThis.localStorage.setItem(storageKey, key); } catch {}
+    }
+    return key;
+  };
+  const locks = globalThis.navigator?.locks;
+  const key = storageKey && locks ? await locks.request(storageKey, reserveKey) : reserveKey();
+  const result = await ownerCatalogWrite(endpoint, { ...payload, idempotency_key: key });
+  pendingFinanceCommands.delete(identity);
+  if (storageKey) {
+    try {
+      if (globalThis.localStorage.getItem(storageKey) === key) globalThis.localStorage.removeItem(storageKey);
+    } catch {}
+  }
+  return result;
+}
+
 /**
  * Record a supplier payment and allocate against charges (VF2).
  * @param {string} supplierId
  * @param {Object} payload { amount_minor, payment_method, reference, effective_date, notes, auto_allocate_fifo, allocations }
  */
 export async function postSupplierPayment(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/payment`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/payment`, payload);
 }
 
 /**
@@ -816,11 +981,7 @@ export async function postSupplierPayment(supplierId, payload) {
  * @param {Object} payload { amount_minor, payment_method, reference, effective_date, notes }
  */
 export async function postSupplierAdvance(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/advance`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/advance`, payload);
 }
 
 /**
@@ -843,11 +1004,7 @@ export async function allocateSupplierPayment(supplierId, paymentId, payload) {
  * @param {Object} payload { amount_minor, refund_method, reference, effective_date, notes }
  */
 export async function postSupplierRefund(supplierId, payload) {
-  return request(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/refund`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand(`/admin/suppliers/${encodeURIComponent(supplierId)}/ledger/refund`, payload);
 }
 
 /**
@@ -1088,11 +1245,7 @@ export async function fetchAdminMarketingAnalytics() {
  * @param {Object} payload { category, amount_minor, incurred_date, paid_date, payee, reference, payment_method, linked_shipment_id, linked_return_id, linked_courier_settlement_id, notes }
  */
 export async function createBusinessExpense(payload) {
-  return request('/admin/expenses', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  return postFinanceCommand('/admin/expenses', payload);
 }
 
 /**
@@ -1168,6 +1321,18 @@ export function getOrderEconomicsCsvUrl(params = {}) {
   }
   const qStr = query.toString();
   return `${API_BASE}/admin/reports/orders/export${qStr ? `?${qStr}` : ''}`;
+}
+
+export function queueOrderReportExport(filters = {}) {
+  return request('/admin/reports/orders/exports', { method: 'POST', body: JSON.stringify(filters) });
+}
+
+export function fetchOrderReportExports() {
+  return request('/admin/reports/orders/exports', { cache: 'no-store' });
+}
+
+export function getOrderReportExportDownloadUrl(jobId) {
+  return `${API_BASE}/admin/reports/orders/exports/${encodeURIComponent(jobId)}/download`;
 }
 
 /**

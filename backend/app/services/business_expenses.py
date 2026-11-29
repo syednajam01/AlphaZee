@@ -18,6 +18,7 @@ from app.models.business_expenses import BusinessExpense
 from app.models.finance import CourierSettlementEntry
 from app.models.returns import OrderReturn
 from app.models.shipments import Shipment
+from app.services.command_fingerprint import command_fingerprint, lock_command_key
 from app.schemas.business_expenses import (
     BusinessExpenseCreate,
     BusinessExpenseSummaryResponse,
@@ -29,6 +30,10 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class ExpenseCommandConflict(ValueError):
+    """An expense command key already belongs to a different payload."""
+
+
 def create_business_expense(
     db: Session,
     payload: BusinessExpenseCreate,
@@ -37,6 +42,15 @@ def create_business_expense(
     """
     Record an immutable categorized business expense.
     """
+    key = payload.idempotency_key
+    fingerprint = command_fingerprint(payload) if key else None
+    if key:
+        lock_command_key(db, f'expense:{key}')
+        existing = db.scalar(select(BusinessExpense).where(BusinessExpense.idempotency_key == key))
+        if existing is not None:
+            if existing.request_fingerprint != fingerprint:
+                raise ExpenseCommandConflict('This expense key belongs to different expense details.')
+            return existing
     # Validate linked entities if provided
     if payload.linked_shipment_id:
         shipment = db.scalar(select(Shipment).where(Shipment.id == payload.linked_shipment_id).with_for_update())
@@ -77,6 +91,8 @@ def create_business_expense(
             raise ValueError('This shipment cost already has expense evidence.')
 
     expense = BusinessExpense(
+        idempotency_key=key,
+        request_fingerprint=fingerprint,
         category=payload.category,
         amount_minor=payload.amount_minor,
         incurred_date=payload.incurred_date,

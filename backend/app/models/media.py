@@ -2,12 +2,36 @@
 from datetime import datetime, timezone
 import uuid
 from typing import TYPE_CHECKING
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
     from app.models.catalog import Product, Collection
+
+
+class CatalogUpload(Base):
+    __tablename__ = 'catalog_uploads'
+    __table_args__ = (
+        CheckConstraint('byte_size BETWEEN 1 AND 5368709120', name='ck_catalog_upload_size'),
+        CheckConstraint("state IN ('uploading', 'queued', 'processing', 'ready', 'failed')", name='ck_catalog_upload_state'),
+        Index('ix_catalog_upload_owner_state', 'owner_id', 'state'),
+        Index('ix_catalog_upload_queue', 'state', 'created_at'),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('user_accounts.id', ondelete='RESTRICT'))
+    original_name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(10))
+    byte_size: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(10))
+    original_etag: Mapped[str | None] = mapped_column(String(100))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MediaAsset(Base):

@@ -16,6 +16,7 @@ from app.models.business_expenses import (
 
 
 class BusinessExpenseCreate(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
     category: str = Field(..., description="Expense category e.g. packaging, advertising, outbound_delivery, rto_transport")
     amount_minor: int = Field(..., gt=0, description="Expense amount in integer paisas (minor units)")
     incurred_date: date = Field(..., description="Date expense was incurred (ISO 8601)")

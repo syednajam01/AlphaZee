@@ -59,7 +59,9 @@ def test_deployment_preflight_release_switch(monkeypatch, release, valid):
         CHECKOUT_LAB='false', PRODUCTION_CHECKOUT_ENABLED=release, SITE_DOMAIN='shop.valid-domain.org',
         ALLOWED_ORIGINS='https://shop.valid-domain.org', POSTGRES_USER='shop',
         POSTGRES_PASSWORD='strong-local-fixture-password', POSTGRES_DB='shop',
-        DATABASE_URL='postgresql://shop:strong-local-fixture-password@db:5432/shop').items():
+        DATABASE_URL='postgresql://shop:strong-local-fixture-password@db:5432/shop',
+        MIGRATION_DATABASE_URL='postgresql://shop_migrate:local-fixture-migration-password@db:5432/shop',
+        RUNTIME_DATABASE_URL='postgresql://shop_runtime:local-fixture-runtime-password@db:5432/shop').items():
         monkeypatch.setenv(key, value)
     path = Path(__file__).resolve().parents[1] / 'scripts/check_production_deployment.py'
     if valid:

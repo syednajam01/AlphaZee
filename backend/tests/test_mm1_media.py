@@ -4,13 +4,14 @@ import pytest
 from app.models.catalog import Variant, AvailabilityStatus, Product, Collection
 from app.models.media import MediaAsset, ProductMedia, HeroSlide
 from tests.test_orders_integration import _setup_store_catalog
-from tests.test_media import upload, isolated_media, image_bytes
+from tests.test_media import committed_test_owner, upload, isolated_media, image_bytes
 from app.services import media_storage
 
 
 def test_hover_image_role_and_public_urls(admin_client, client, db_session, sample_owner, isolated_media):
     v, _, _ = _setup_store_catalog(db_session)
     product = v.product
+    db_session.commit()
 
     front_img = upload(admin_client)
     hover_img = upload(admin_client)
@@ -73,6 +74,7 @@ def test_hover_image_role_and_public_urls(admin_client, client, db_session, samp
 def test_incremental_media_detach_and_reorder(admin_client, db_session, isolated_media):
     v, _, _ = _setup_store_catalog(db_session)
     product = v.product
+    db_session.commit()
 
     img1 = upload(admin_client)
     img2 = upload(admin_client)
@@ -114,6 +116,7 @@ def test_incremental_media_detach_and_reorder(admin_client, db_session, isolated
 def test_more_than_100_media_items_supported(admin_client, db_session, isolated_media, sample_owner):
     v, _, _ = _setup_store_catalog(db_session)
     product = v.product
+    db_session.commit()
 
     primary = upload(admin_client)
     _, objects = media_storage.paths()
@@ -151,6 +154,7 @@ def test_more_than_100_media_items_supported(admin_client, db_session, isolated_
 def test_hero_slide_admin_and_public_lifecycle(admin_client, client, db_session, isolated_media, sample_owner):
     v, _, _ = _setup_store_catalog(db_session)
     product = v.product
+    db_session.commit()
 
     poster = upload(admin_client)
     slide_img = upload(admin_client)

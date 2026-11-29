@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.finance import CourierSettlementEntry, RefundExecution
+from app.models.orders import Order
 from app.models.returns import OrderReturn
 from app.models.shipments import Shipment
 
@@ -95,25 +96,40 @@ def record_settlement(db: Session, *, shipment_id: uuid.UUID, amount_minor: int,
 def record_refund_execution(db: Session, *, return_id: uuid.UUID, amount_minor: int,
                             reference: str, channel: str, note: str | None = None,
                             actor_user_id: uuid.UUID | None = None) -> RefundExecution:
-    ret = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id).with_for_update()
+    order_id = db.scalar(select(OrderReturn.order_id).where(OrderReturn.id == return_id))
+    if order_id is None:
+        raise FinanceError('Complete the bank refund return before recording payment.')
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update()
+                      .execution_options(populate_existing=True))
+    ret = db.scalar(select(OrderReturn).where(OrderReturn.id == return_id, OrderReturn.order_id == order_id).with_for_update()
                     .execution_options(populate_existing=True))
     if ret is None or ret.status != 'completed' or ret.return_type != 'refund_bank_transfer':
         raise FinanceError('Complete the bank refund return before recording payment.')
-    if ret.order.payment_status not in ('verified', 'refunded'):
+    if order is None or order.payment_status not in ('verified', 'refunded'):
         raise FinanceError('The original customer payment is not verified.')
     clean_ref = reference.strip().upper()
     if amount_minor <= 0 or len(clean_ref) < 3 or len(clean_ref) > 120:
         raise FinanceError('A positive refund and unique payment reference are required.')
     if channel not in ('bank_transfer', 'cash', 'other'):
         raise FinanceError('Use a supported refund payment channel.')
-    if db.scalar(select(RefundExecution.id).where(RefundExecution.reference == clean_ref)) is not None:
+    previous = db.scalar(select(RefundExecution).where(RefundExecution.reference == clean_ref))
+    clean_note = (note or '').strip() or None
+    if previous is not None:
+        if (previous.return_id, previous.amount_minor, previous.channel, previous.note) == (
+                return_id, amount_minor, channel, clean_note):
+            return previous
         raise FinanceError('Refund payment reference is already recorded.')
     paid = db.scalar(select(func.coalesce(func.sum(RefundExecution.amount_minor), 0)).where(
         RefundExecution.return_id == ret.id)) or 0
     if paid + amount_minor > ret.refund_amount_minor:
         raise FinanceError('Executed refunds exceed the approved refund amount.')
+    order_paid = db.scalar(select(func.coalesce(func.sum(RefundExecution.amount_minor), 0))
+                           .join(OrderReturn, OrderReturn.id == RefundExecution.return_id)
+                           .where(OrderReturn.order_id == order_id)) or 0
+    if order_paid + amount_minor > order.total_minor:
+        raise FinanceError('Executed refunds exceed the original order total.')
     execution = RefundExecution(return_id=ret.id, amount_minor=amount_minor,
-        reference=clean_ref, channel=channel, note=note.strip() if note else None,
+        reference=clean_ref, channel=channel, note=clean_note,
         recorded_by_user_id=actor_user_id)
     db.add(execution)
     db.flush()

@@ -11,12 +11,16 @@ Tests:
 """
 
 from datetime import date, datetime, timezone
+import csv
+import io
 import uuid
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.api.v1.financial_reports import _csv_snapshot
 from app.main import app
 from app.models.business_expenses import BusinessExpense
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
@@ -31,6 +35,7 @@ from app.models.supplier_finance import (
     SupplierPaymentAllocation,
 )
 from app.models.suppliers import Supplier
+from app.services import financial_report
 from app.services.financial_report import (
     escape_csv_cell,
     get_period_financial_report,
@@ -40,6 +45,47 @@ from app.services.financial_report import (
 )
 
 pytestmark = pytest.mark.usefixtures("configured_bank")
+
+
+def test_order_csv_uses_stable_keyset_and_snapshot_during_concurrent_write(test_engine, monkeypatch):
+    prefix = f'SAMPLE-CSV-{uuid.uuid4().hex[:8]}'
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ids = sorted(uuid.uuid4() for _ in range(3))
+
+    def order(index):
+        return Order(id=ids[index], order_number=f'{prefix}-{index}', customer_name='SAMPLE CSV',
+                     customer_phone='03001112222', shipping_address_line1='SAMPLE Street',
+                     shipping_city='Lahore', shipping_province='Punjab', payment_method='cod',
+                     payment_status='pending', order_status='placed', subtotal_minor=10000,
+                     total_minor=10000, placed_at=timestamp)
+
+    with Session(test_engine) as db:
+        db.add_all([order(0), order(2)])
+        db.commit()
+
+    original = financial_report._order_economics_rows
+
+    def interleave(db, orders, **options):
+        if orders[0].id == ids[2]:
+            with Session(test_engine) as writer:
+                writer.get(Order, ids[0]).payment_status = 'verified'
+                writer.add(order(1))
+                writer.commit()
+        yield from original(db, orders, **options)
+
+    try:
+        monkeypatch.setattr(financial_report, 'ORDER_EXPORT_BATCH_SIZE', 1)
+        monkeypatch.setattr(financial_report, '_order_economics_rows', interleave)
+        with Session(test_engine) as db:
+            with _csv_snapshot(db):
+                output = export_order_economics_csv(db, search=prefix)
+        rows = list(csv.DictReader(io.StringIO(output)))
+        assert [row['Order Number'] for row in rows] == [f'{prefix}-2', f'{prefix}-0']
+        assert [row['Payment Status'] for row in rows] == ['pending', 'pending']
+    finally:
+        with Session(test_engine) as db:
+            db.execute(delete(Order).where(Order.id.in_(ids)))
+            db.commit()
 
 
 @pytest.fixture

@@ -2,14 +2,22 @@ import {escapeHtml as esc, sanitizeMediaUrl} from '../../utils/dom.js';
 import {formatPkr} from '../../utils/money.js';
 import {verifyOrderPayment, recoverAdminOrderAccess} from '../../utils/api.js';
 
+function receiptLink(receipt) {
+  if (/^\/api\/v1\/orders\/[^/]+\/payment-evidence\/[a-f0-9]{64}$/.test(receipt.receipt_image_url || '')) {
+    return `/api/v1/admin/orders/payment-evidence/${encodeURIComponent(receipt.id)}`;
+  }
+  return sanitizeMediaUrl(receipt.receipt_image_url, '');
+}
+
 export function orderEvidence(order) {
   return `<details class="admin-order-evidence"><summary>Order details and payment evidence</summary>
     <p>${[order.shipping_address_line1, order.shipping_address_line2, order.shipping_city, order.shipping_province, order.shipping_postal_code].filter(Boolean).map(esc).join(', ')}</p>
     ${order.customer_notes ? `<p>Customer notes: ${esc(order.customer_notes)}</p>` : ''}
     <ul>${(order.lines || []).map(line => `<li>${esc(line.product_title)} / ${esc(line.variant_sku)} ${esc(line.size || '')} ${esc(line.color || '')} · ${line.quantity} × ${esc(line.unit_price?.formatted || '')} · ${esc(line.fulfillment_kind || 'original')}</li>`).join('') || '<li>No purchased line details available.</li>'}</ul>
     <p>Supplier accepted: ${esc(order.supplier_confirmed_at || 'Awaiting acceptance')}${order.supplier_notes ? ' · '+esc(order.supplier_notes) : ''}</p>
+    ${order.hold_released_at ? `<p>Unconfirmed stock hold released ${esc(new Date(order.hold_released_at).toLocaleString())}.</p>` : ''}
     <p>Payment proof is evidence only. Verify cleared funds in the bank independently.</p>
-    <ul>${(order.receipts || []).map(receipt => { const url=sanitizeMediaUrl(receipt.receipt_image_url,''); return `<li>${esc(receipt.bank_reference || 'No bank reference')} · ${esc(receipt.uploaded_at || '')} · ${receipt.verified_at ? 'Verified by owner' : 'Not verified'} ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open payment proof</a>` : 'Proof URL unavailable'}</li>`; }).join('') || '<li>No customer payment proof submitted.</li>'}</ul>
+    <ul>${(order.receipts || []).map(receipt => { const url=receiptLink(receipt); return `<li>${esc(receipt.bank_reference || 'No bank reference')} · ${esc(receipt.uploaded_at || '')} · ${receipt.verified_at ? 'Verified by owner' : 'Not verified'} ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open payment proof</a>` : 'Proof URL unavailable'}</li>`; }).join('') || '<li>No customer payment proof submitted.</li>'}</ul>
     ${(order.shipments || []).map(s => `<p>Shipment ${esc(s.tracking_number)} · ${esc(s.status)}${s.replacement_return_id ? ' · replacement' : ''}</p>`).join('')}
     </details>`;
 }

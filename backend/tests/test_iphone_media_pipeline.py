@@ -226,6 +226,7 @@ def test_iphone_multi_stream_video_probe_and_transcode_parameters(monkeypatch, t
     filters = t_cmd[t_cmd.index('-vf') + 1]
     assert "h='min(1920,ih)'" in filters
     assert 'tonemap=tonemap=mobius' in filters
+    assert 'zscale=t=bt709:m=bt709:r=tv' in filters
     assert t_cmd[t_cmd.index('-fpsmax') + 1] == '30'
     assert media_storage.upload_type('IMG_0125.MOV', 'video/x-quicktime')[0] == 'video'
 

@@ -1,9 +1,36 @@
 """Pydantic V2 schemas for VF4 Comprehensive Financial Reports and Order Economics."""
 
 import uuid
-from datetime import date, datetime
-from typing import Any, List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import date, datetime, timedelta
+from typing import Any, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class OrderReportExportRequest(BaseModel):
+    start_date: date | None = Field(default=None, ge=date(1900, 1, 1))
+    end_date: date | None = Field(default=None, ge=date(1900, 1, 1), le=date.max - timedelta(days=2))
+    order_id: uuid.UUID | None = None
+    status: str | None = Field(default=None, max_length=32)
+    search: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode='after')
+    def validate_dates(self):
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError('The start date must come before the end date.')
+        self.search = (self.search or '').strip() or None
+        self.status = (self.status or '').strip() or None
+        return self
+
+
+class OrderReportExportStatus(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    state: Literal['queued', 'running', 'ready', 'failed']
+    created_at: datetime
+    snapshot_at: datetime | None
+    expires_at: datetime
+    failure: Literal['narrow_filters', 'interrupted'] | None
 
 
 class OrderEconomicsLineItem(BaseModel):

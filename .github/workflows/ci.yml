@@ -51,16 +51,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check whether backend changes exist
         id: filter
+        env:
+          PUSH_BASE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "run_backend=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          DIFF_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "backend/")
-          echo "Changed files in commit:"
+          BASE=${PUSH_BASE:-HEAD~1}
+          DIFF_FILES=$(git diff --name-only "$BASE" HEAD -- 2>/dev/null || echo "backend/")
+          echo "Changed files in this run:"
           echo "$DIFF_FILES"
           if echo "$DIFF_FILES" | grep -qE '^(backend/|ops/|\.github/|compose|docker-compose|Dockerfile)'; then
             echo "run_backend=true" >> "$GITHUB_OUTPUT"
@@ -82,6 +85,12 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
       - if: steps.filter.outputs.run_backend == 'true'
         run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Check runtime Python dependencies for known advisories
+        if: steps.filter.outputs.run_backend == 'true'
+        run: |
+          python -m venv "$RUNNER_TEMP/dependency-audit"
+          "$RUNNER_TEMP/dependency-audit/bin/python" -m pip install pip-audit==2.10.1
+          "$RUNNER_TEMP/dependency-audit/bin/python" -m pip_audit --strict -r backend/requirements.txt
       - if: steps.filter.outputs.run_backend == 'true'
         run: python backend/scripts/run_isolated_verification.py
       - if: steps.filter.outputs.run_backend == 'true'
@@ -113,15 +122,19 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9 -color
   packaging:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - run: docker build -t alphazee-ci-api --build-arg RELEASE_SHA="$GITHUB_SHA" backend
       - run: docker build --target production -t alphazee-ci-web --build-arg RELEASE_SHA="$GITHUB_SHA" frontend
+      - name: Scan the production images for known advisories
+        run: python3 ops/scan_release_images.py
       - name: Production preflight and Compose validation
         run: python3 ops/ci_packaging.py
+      - name: Rehearse mixed upload traffic and release switching
+        run: python3 ops/tests/integration_rolling.py --build-fixtures
       - name: Browser smoke against production static image
         run: |
           docker run -d --name ci-web -p 8080:80 -e SITE_DOMAIN=:80 alphazee-ci-web
@@ -131,6 +144,10 @@ jobs:
           NODE_PATH=/tmp/browser-ci/node_modules node ops/admin_mobile_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/navbar_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/vendor_matrix_smoke.cjs
+      - name: Verify checkout recovery and revocation over real HTTPS
+        env:
+          NODE_PATH: /tmp/browser-ci/node_modules
+        run: python3 ops/tests/integration_checkout_https.py
   ci-required:
     if: always()
     needs: [frontend, backend, operations, packaging]

@@ -1,16 +1,19 @@
 """Authenticated uploads/associations and controlled public immutable bytes."""
-import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Annotated
+from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException
-from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from pydantic import BaseModel, ConfigDict, Field
+from app.config import settings
 from app.database import get_db
-from app.dependencies.auth import require_owner_session, OwnerPrincipal
-from app.models.media import MediaAsset
+from app.dependencies.auth import require_owner_session, require_session_token, OwnerPrincipal
+from app.models.media import CatalogUpload, MediaAsset
+from app.models.suppliers import UserAccount
 from app.schemas.media import (
     ProductMediaCommand, CollectionMediaCommand, PosterCommand, StrictCommand,
     AttachMediaCommand, DetachMediaCommand, ReorderMediaCommand, SetRolesCommand,
@@ -19,50 +22,131 @@ from app.schemas.media import (
 )
 from app.services import media as service
 from app.services import media_storage as storage
+from app.services.catalog_blob import BLOCK_SIZE, CatalogOriginals, managed_blob_service
 from app.services.owner_catalog import CatalogError, product_response, collection_response
 from app.api.v1.owner_catalog import persist
 
 router = APIRouter(prefix='/admin/media', tags=['Owner media'], dependencies=[Depends(require_owner_session)])
 public_router = APIRouter(tags=['Public catalog media'])
-upload_slots = asyncio.Semaphore(2)
+
+UploadId = Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]
 
 
-class LimitedUploadMiddleware:
-    """Bound multipart bytes before parser spooling, including chunked requests."""
-    def __init__(self, app): self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'].rstrip('/') != '/api/v1/admin/media':
-            return await self.app(scope, receive, send)
-        headers = dict(scope.get('headers', []))
-        try: length = int(headers.get(b'content-length', b'0'))
-        except ValueError: length = storage.BODY_LIMIT + 1
-        if length < 0 or length > storage.BODY_LIMIT:
-            return await JSONResponse({'detail': {'code': 'media_too_large', 'message': f'Upload request exceeds {storage.BODY_LIMIT // (1024 * 1024)} MiB'}}, status_code=413)(scope, receive, send)
-        size = 0
-        async def bounded_receive():
-            nonlocal size
-            message = await receive()
-            size += len(message.get('body', b''))
-            if size > storage.BODY_LIMIT: raise MultiPartException('media_body_limit')
-            return message
-        await self.app(scope, bounded_receive, send)
+class UploadSessionCommand(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    upload_id: UploadId
+    filename: str = Field(min_length=1, max_length=200)
+    size: int = Field(gt=0)
 
 
-@router.post('', status_code=201)
-async def upload(request: Request, principal: OwnerPrincipal = Depends(require_owner_session), db: Session = Depends(get_db)):
-    async with upload_slots:
+def originals_store():
+    if not (settings.catalog_upload_account and settings.catalog_upload_enabled):
+        raise HTTPException(404, 'Direct catalog uploads are unavailable')
+    return CatalogOriginals(managed_blob_service(settings.catalog_upload_account), settings.catalog_upload_container)
+
+
+def upload_status(row, db):
+    result = {'id': row.id, 'state': row.state, 'failure_reason': row.failure_reason}
+    if row.state == 'ready':
+        asset = db.get(MediaAsset, row.id)
+        if asset is None or asset.state != 'ready':
+            return {**result, 'state': 'failed', 'failure_reason': 'This library asset has been removed'}
+        result['asset'] = service.owner_asset(asset, db)
+    return result
+
+
+def find_upload(db, upload_id, owner_id, *, lock=False):
+    statement = select(CatalogUpload).where(CatalogUpload.id == upload_id, CatalogUpload.owner_id == owner_id)
+    row = db.scalar(statement.with_for_update() if lock else statement)
+    if row is None:
+        raise HTTPException(404, 'Upload session not found')
+    return row
+
+
+@router.post('/uploads')
+def begin_upload(payload: UploadSessionCommand, principal: OwnerPrincipal = Depends(require_owner_session),
+                 db: Session = Depends(get_db), originals: CatalogOriginals = Depends(originals_store)):
+    try:
+        kind, _, _ = storage.upload_type(payload.filename, None)
+    except CatalogError as error:
+        raise HTTPException(error.status, error.detail) from None
+    size_limit = settings.catalog_upload_photo_limit if kind == 'image' else settings.catalog_upload_video_limit
+    if payload.size > size_limit:
+        raise HTTPException(413, f'{kind.title()} exceeds the {size_limit // 1024**2} MiB upload limit')
+
+    now = datetime.now(timezone.utc)
+    owner_id = principal.owner.user_id
+    # Serialize quotas across separate sessions for the same owner.
+    db.execute(select(UserAccount.id).where(UserAccount.id == owner_id).with_for_update())
+    row = db.get(CatalogUpload, payload.upload_id)
+    if row is None:
+        recent = db.scalar(select(func.count()).select_from(CatalogUpload).where(
+            CatalogUpload.owner_id == owner_id, CatalogUpload.created_at > now - timedelta(hours=24)))
+        active = db.scalar(select(func.count()).select_from(CatalogUpload).where(
+            CatalogUpload.owner_id == owner_id, CatalogUpload.expires_at > now,
+            CatalogUpload.state.in_(['uploading', 'queued', 'processing'])))
+        if recent >= 60 or active >= 5:
+            raise HTTPException(429, 'Upload limit reached. Wait for current uploads to finish.')
+        row = CatalogUpload(id=payload.upload_id, owner_id=owner_id, original_name=payload.filename,
+                            kind=kind, byte_size=payload.size, state='uploading', created_at=now,
+                            expires_at=now + timedelta(hours=24))
+        db.add(row)
+        db.commit()
+    elif row.owner_id != owner_id or row.original_name != payload.filename or row.byte_size != payload.size:
+        raise HTTPException(409, 'Upload session does not match this file')
+
+    result = upload_status(row, db)
+    if row.state != 'uploading':
+        return result
+    if row.expires_at <= now:
+        raise HTTPException(410, 'Upload session expired. Start a new upload.')
+    try:
+        return {**result, 'url': originals.authorize(row.id, row.expires_at), 'block_size': BLOCK_SIZE,
+                'staged_blocks': originals.staged_blocks(row.id, row.byte_size)}
+    except AzureError:
+        raise HTTPException(503, 'Storage is temporarily unavailable. Retry this upload.') from None
+
+
+@router.get('/uploads/{upload_id}')
+def direct_upload_status(upload_id: UploadId, principal: OwnerPrincipal = Depends(require_owner_session),
+                         db: Session = Depends(get_db), _originals: CatalogOriginals = Depends(originals_store)):
+    return upload_status(find_upload(db, upload_id, principal.owner.user_id), db)
+
+
+@router.post('/uploads/{upload_id}/complete')
+def complete_upload(upload_id: UploadId, principal: OwnerPrincipal = Depends(require_owner_session),
+                    db: Session = Depends(get_db), originals: CatalogOriginals = Depends(originals_store)):
+    row = find_upload(db, upload_id, principal.owner.user_id, lock=True)
+    if row.state == 'uploading':
+        if row.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(410, 'Upload session expired. Start a new upload.')
         try:
-            async with request.form(max_files=1, max_fields=0) as form:
-                file = form.get('file')
-                if len(form) != 1 or not isinstance(file, UploadFile):
-                    raise HTTPException(422, 'Choose exactly one file using the file form field')
-                return await run_in_threadpool(service.ingest, db, file, principal)
-        except CatalogError as error:
-            raise HTTPException(error.status, error.detail) from None
-        except StarletteHTTPException as error:
-            if error.detail == 'media_body_limit': raise HTTPException(413, f'Upload exceeds {storage.BODY_LIMIT // (1024 * 1024)} MiB') from None
-            raise
+            row.original_etag = originals.commit(row.id, row.byte_size)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        except AzureError:
+            raise HTTPException(503, 'Storage is temporarily unavailable. Retry this upload.') from None
+        row.state = 'queued'
+        db.commit()
+    return upload_status(row, db)
+
+
+@router.post('', status_code=201, max_body_size=storage.BODY_LIMIT)
+async def upload(request: Request, token: str = Depends(require_session_token), db: Session = Depends(get_db)):
+    # Router authentication already checked the owner. Do not keep that session
+    # locked while the client streams the file or waits for a processing slot.
+    await run_in_threadpool(db.rollback)
+    try:
+        async with request.form(max_files=1, max_fields=0) as form:
+            file = form.get('file')
+            if len(form) != 1 or not isinstance(file, UploadFile):
+                raise HTTPException(422, 'Choose exactly one file using the file form field')
+            def authorize_publication():
+                return require_owner_session(request, token, db)
+
+            return await run_in_threadpool(service.ingest, db, file, authorize_publication=authorize_publication)
+    except CatalogError as error:
+        raise HTTPException(error.status, error.detail) from None
 
 
 @router.get('')
@@ -172,23 +256,16 @@ def content(asset_id: str, variant: str | None = Query(None), db: Session = Depe
     if variant:
         if variant not in storage.VARIANT_SPECS:
             raise HTTPException(400, 'Invalid variant requested')
-        if asset.kind != 'image':
-            if asset.poster_id:
-                poster = db.get(MediaAsset, asset.poster_id)
-                if poster and poster.state == 'ready':
-                    try:
-                        vpath = storage.ensure_image_variant(poster.storage_key, variant)
-                        return FileResponse(vpath, media_type='image/webp', headers={
-                            'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-                            'Content-Disposition': 'inline', 'ETag': f'"{poster.checksum}_{variant}"',
-                        })
-                    except CatalogError: pass
-            raise HTTPException(400, 'Variants are only supported for images')
+        image = asset if asset.kind == 'image' else (db.get(MediaAsset, asset.poster_id) if asset.poster_id else None)
+        if image is None or image.state != 'ready':
+            raise HTTPException(400, 'No image or video poster is available for this variant')
+        key, checksum = image.storage_key, image.checksum
+        db.rollback()
         try:
-            vpath = storage.ensure_image_variant(asset.storage_key, variant)
+            vpath = storage.ensure_image_variant(key, variant)
             return FileResponse(vpath, media_type='image/webp', headers={
                 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-                'Content-Disposition': 'inline', 'ETag': f'"{asset.checksum}_{variant}"',
+                'Content-Disposition': 'inline', 'ETag': f'"{checksum}_{variant}"',
             })
         except CatalogError as e:
             raise HTTPException(e.status, e.detail) from None

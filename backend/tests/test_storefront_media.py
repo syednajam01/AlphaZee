@@ -3,14 +3,14 @@ import uuid
 from app.models.catalog import Variant, AvailabilityStatus
 from app.models.media import MediaAsset, ProductMedia
 from tests.test_orders_integration import _setup_store_catalog
-from tests.test_media import upload, isolated_media
+from tests.test_media import committed_test_owner, upload, isolated_media
 
 
 def test_gallery_is_ordered_public_only_and_inactive_variant_media_is_hidden(admin_client, db_session, sample_owner, isolated_media):
     v, sv, balance = _setup_store_catalog(db_session)
     other = Variant(product_id=v.product_id, sku='SAMPLE-M6-INACTIVE', size='S', color='Blue',
         price_minor=500, is_active=False, availability=AvailabilityStatus.AVAILABLE)
-    db_session.add(other); db_session.flush()
+    db_session.add(other); db_session.commit()
     image, poster, alternate = upload(admin_client), upload(admin_client), upload(admin_client)
     video = MediaAsset(id=uuid.uuid4().hex, storage_key=uuid.uuid4().hex+'.mp4', original_name='PRIVATE-filename.mp4',
         kind='video', content_type='video/mp4', byte_size=100, checksum='PRIVATE-checksum', width=80, height=60,

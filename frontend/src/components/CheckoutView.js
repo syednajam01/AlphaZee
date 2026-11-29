@@ -5,7 +5,7 @@ import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
 import { storeConfig } from '../data/store-config.js';
 import { formatPkr } from '../utils/money.js';
 import { escapeHtml, createSafeImageElement } from '../utils/dom.js';
-import { fetchCheckoutQuote, submitOrder, uploadReceipt, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
+import { abandonPendingOrder, fetchCheckoutQuote, submitOrder, uploadReceiptFile, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
 import { getStoredUtmParams } from '../utils/utm.js';
 
 export function createCheckoutView(onClose) {
@@ -39,6 +39,10 @@ export function createCheckoutView(onClose) {
       <div id="checkout-body-content" class="checkout-body">
         <!-- Error Banner Container -->
         <div id="checkout-error-banner" role="alert" aria-live="assertive" class="checkout-error-banner" style="display: none;"></div>
+        <div id="checkout-pending-actions" hidden>
+          <button type="button" class="btn btn-secondary" id="checkout-retry-previous" hidden>Retry Previous Order</button>
+          <button type="button" class="btn btn-secondary" id="checkout-start-over" hidden>Start Over With New Details</button>
+        </div>
 
         <form id="checkout-form" class="checkout-layout-grid" novalidate>
           <!-- Left Column: Shipping & Payment (approx 58%) -->
@@ -555,24 +559,27 @@ export function createCheckoutView(onClose) {
       placeBtn.textContent = 'Place Order';
       errorBanner.textContent = err.message || 'Failed to place order. Please check your details and try again.';
       errorBanner.style.display = 'block';
+      updatePendingActions();
     }
   });
 
   let savedCheckoutContent = null;
   function renderOrderConfirmation(order) {
     const bodyContent = modal.querySelector('#checkout-body-content');
+    const cancelled = order.order_status === 'cancelled';
     savedCheckoutContent = Array.from(bodyContent.childNodes);
     const badge = modal.querySelector('#checkout-badge');
     if (badge) {
-      badge.textContent = 'Order Placed';
-      badge.className = 'badge badge-accent';
+      badge.textContent = cancelled ? 'Order Cancelled' : 'Order Placed';
+      badge.className = cancelled ? 'badge' : 'badge badge-accent';
     }
 
     const isBank = order.payment_method === 'bank_transfer';
-    const bankHtml = isBank && !order.payment_instructions_sent_at ? `
+    const bankHtml = cancelled ? '' : isBank && !order.payment_instructions_sent_at ? `
       <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-sm); padding: 16px; margin: 20px 0; font-size: 0.8125rem;">
         <strong>Awaiting supplier confirmation and payment instructions</strong>
         <p>Your order has been placed. Do not transfer funds until AlphaZee sends your official instructions. The four-hour payment window starts only after that handoff.</p>
+        ${order.unconfirmed_hold_expires_at ? `<p>Stock is held until ${escapeHtml(new Date(order.unconfirmed_hold_expires_at).toLocaleString())} while supplier confirmation is pending.</p>` : ''}
         <p>Track your order for updates or contact AlphaZee using your order number.</p>
       </div>
     ` : isBank && order.bank_instructions ? `
@@ -601,7 +608,7 @@ export function createCheckoutView(onClose) {
             Upload Proof of Payment (Receipt Screenshot)
           </h4>
           <form id="receipt-upload-form" style="display: flex; flex-direction: column; gap: 8px;">
-            <input type="url" id="receipt-url-input" required placeholder="https://storage.alphazee.pk/receipts/proof.png" class="form-input" style="font-size: 0.8125rem;" />
+            <label>Payment proof (PNG or JPEG, up to 8 MiB)<input type="file" id="receipt-file-input" required accept="image/png,image/jpeg" class="form-input" /></label>
             <input type="text" id="receipt-ref-input" placeholder="Bank Transaction Reference / ID (Optional)" class="form-input" style="font-size: 0.8125rem;" />
             <button type="submit" id="btn-upload-receipt" class="btn btn-primary" style="align-self: flex-start; padding: 8px 16px; font-size: 0.8125rem;">
               Submit Receipt Proof
@@ -640,12 +647,12 @@ export function createCheckoutView(onClose) {
             <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
-        <h2 style="font-family: var(--font-family-serif); font-size: 1.5rem; font-weight: 500; margin-bottom: 4px;">Thank You for Your Order!</h2>
+        <h2 style="font-family: var(--font-family-serif); font-size: 1.5rem; font-weight: 500; margin-bottom: 4px;">${cancelled ? 'Order Cancelled' : 'Thank You for Your Order!'}</h2>
         <div style="font-size: 1rem; font-weight: 700; color: var(--color-accent); letter-spacing: 0.5px;">
           Order #${escapeHtml(order.order_number)}
         </div>
         <p style="font-size: 0.875rem; color: var(--color-text-muted); margin-top: 4px;">
-          Confirmation recorded for <strong>${escapeHtml(order.customer_phone)}</strong>.
+          ${cancelled ? (order.hold_released_at ? 'Stock could not be confirmed in time.' : 'This order is closed.') : `Confirmation recorded for <strong>${escapeHtml(order.customer_phone)}</strong>.`}
         </p>
 
         <!-- Access Code Guidance Box -->
@@ -724,7 +731,8 @@ export function createCheckoutView(onClose) {
 
       receiptForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const imageUrl = modal.querySelector('#receipt-url-input').value.trim();
+        const file = modal.querySelector('#receipt-file-input').files[0];
+        if (!file) return;
         const ref = modal.querySelector('#receipt-ref-input').value.trim() || null;
 
         receiptBtn.disabled = true;
@@ -732,10 +740,7 @@ export function createCheckoutView(onClose) {
         statusMsg.style.display = 'none';
 
         try {
-          await uploadReceipt(order.order_number, {
-            receipt_image_url: imageUrl,
-            bank_reference: ref,
-          });
+          await uploadReceiptFile(order.order_number, file, ref);
           statusMsg.style.color = '#15803D';
           statusMsg.textContent = 'Receipt uploaded successfully! Owner will verify funds before dispatch.';
           statusMsg.style.display = 'block';
@@ -752,6 +757,56 @@ export function createCheckoutView(onClose) {
   }
 
   let recovering = false;
+
+  function updatePendingActions() {
+    const pending = getPendingCheckoutAttempt();
+    const actions = modal.querySelector('#checkout-pending-actions');
+    if (!actions) return;
+    const retry = actions.querySelector('#checkout-retry-previous');
+    const abandon = actions.querySelector('#checkout-start-over');
+    retry.hidden = !pending?.payload;
+    abandon.hidden = !pending?.key?.startsWith('chk2_');
+    retry.disabled = recovering;
+    abandon.disabled = recovering;
+    actions.hidden = retry.hidden && abandon.hidden;
+  }
+
+  async function resolvePreviousOrder(resolve, progress) {
+    const pending = getPendingCheckoutAttempt();
+    if (!pending || recovering || modal.hidden) return;
+    recovering = true;
+    const errorBanner = modal.querySelector('#checkout-error-banner');
+    modal.querySelector('#btn-place-order').disabled = true;
+    errorBanner.textContent = progress;
+    errorBanner.style.display = 'block';
+    updatePendingActions();
+    try {
+      const order = await resolve(pending);
+      if (modal.hidden) return;
+      if (order) {
+        const currentItems = cart.getState().items.map(i => [i.variant_id, i.quantity]).sort();
+        const originalLines = (order.lines || []).filter(i => i.fulfillment_kind !== 'replacement');
+        const submittedItems = (pending.payload?.items || originalLines).map(i => [i.variant_id, i.quantity]).sort();
+        if (JSON.stringify(currentItems) === JSON.stringify(submittedItems)) cart.clear();
+        appliedCoupon = null;
+        renderOrderConfirmation(order);
+      } else {
+        confirmedQuote = null;
+        errorBanner.textContent = 'Your previous attempt is closed. You can now edit the details and place a new order.';
+      }
+    } catch (error) {
+      errorBanner.textContent = error.message;
+    } finally {
+      recovering = false;
+      if (modal.querySelector('#btn-place-order')) renderCartState(cart.getState());
+      updatePendingActions();
+    }
+  }
+
+  modal.querySelector('#checkout-retry-previous').addEventListener('click', () =>
+    resolvePreviousOrder(pending => submitOrder(pending.payload, pending.key), 'Retrying your previous order…'));
+  modal.querySelector('#checkout-start-over').addEventListener('click', () =>
+    resolvePreviousOrder(pending => abandonPendingOrder(pending.key), 'Checking whether the previous attempt can be closed…'));
   function open() {
     if (savedCheckoutContent) {
       modal.querySelector('#checkout-body-content').replaceChildren(...savedCheckoutContent);
@@ -765,29 +820,10 @@ export function createCheckoutView(onClose) {
     overlay.open();
     cart.reconcileWithApi();
     renderCartState(cart.getState());
-    capabilities.refresh().then(async () => {
-      if (modal.hidden || !capabilities.getState().checkoutEnabled || !getPendingCheckoutAttempt() || recovering) return;
-      recovering = true;
-      modal.querySelector('#btn-place-order').disabled = true;
-      const errorBanner = modal.querySelector('#checkout-error-banner');
-      errorBanner.textContent = 'Checking your previous order submission...';
-      errorBanner.style.display = 'block';
-      try {
-        const pending = getPendingCheckoutAttempt();
-        const order = await recoverPendingOrder();
-        if (modal.hidden || !order) return;
-        const currentItems = cart.getState().items.map(i => [i.variant_id, i.quantity]).sort();
-        const submittedItems = pending.payload.items.map(i => [i.variant_id, i.quantity]).sort();
-        if (JSON.stringify(currentItems) === JSON.stringify(submittedItems)) cart.clear();
-        appliedCoupon = null;
-        renderOrderConfirmation(order);
-      } catch (error) {
-        errorBanner.textContent = `Previous submission could not be confirmed: ${error.message}`;
-        errorBanner.style.display = 'block';
-        renderCartState(cart.getState());
-      } finally {
-        recovering = false;
-      }
+    updatePendingActions();
+    capabilities.refresh().then(() => {
+      if (!capabilities.getState().checkoutEnabled) return;
+      return resolvePreviousOrder(recoverPendingOrder, 'Checking your previous order submission…');
     });
   }
 

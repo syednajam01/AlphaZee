@@ -20,6 +20,7 @@ from app.schemas.business_expenses import (
     BusinessExpenseSummaryResponse,
 )
 from app.services import business_expenses as service
+from app.services.command_fingerprint import require_finance_command_key
 
 router = APIRouter(
     prefix="/admin/expenses",
@@ -44,6 +45,7 @@ def create_expense_endpoint(
     current_user: Annotated[OwnerPrincipal, Depends(require_owner_session)],
     db: Session = Depends(get_db),
 ) -> BusinessExpenseResponse:
+    require_finance_command_key(payload.idempotency_key)
     try:
         expense = service.create_business_expense(
             db,
@@ -70,6 +72,9 @@ def create_expense_endpoint(
             created_at=expense.created_at,
             updated_at=expense.updated_at,
         )
+    except service.ExpenseCommandConflict as error:
+        db.rollback()
+        raise HTTPException(409, str(error)) from error
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

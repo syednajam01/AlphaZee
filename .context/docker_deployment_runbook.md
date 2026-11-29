@@ -32,6 +32,10 @@ Copy the repository to the host, point the domain's DNS A/AAAA records at it, an
 
 Before each production deployment, back up PostgreSQL and retain a restorable copy. Migrations run automatically before the API starts and may change schema; rolling back an image does not reverse a migration. Review new migrations against a copy of production data first. A production preflight refuses the example domain, placeholder or short database passwords, non-HTTPS origin, debug mode, and test checkout mode before migrations run.
 
+Set `MIGRATION_DATABASE_URL` and `RUNTIME_DATABASE_URL` in the same private environment file before deploying this release. Each URL uses the same database on `db:5432` with its own login and distinct password of at least 24 characters. Keep the existing PostgreSQL bootstrap login in `DATABASE_URL`. The migration job uses it to provision both logins and adopt existing application objects in `public`, then runs Alembic with the migration login. The API and catalog worker receive only the runtime URL. Schedule password rotation with the service rollout so old instances can be recreated when the new passwords take effect.
+
+Role adoption leaves the PostgreSQL database owner in place. To rehearse recovery in a new isolated cluster, restore the matched dump using `pg_restore --exit-on-error --no-owner --no-privileges` as the new cluster's bootstrap login, then run the production migration job to reapply ownership and runtime grants before starting the API and worker.
+
 ```sh
 docker compose --env-file .env.production -f compose.prod.yml config --quiet
 docker compose --env-file .env.production -f compose.prod.yml up --build -d

@@ -21,12 +21,31 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
     )
+    trusted_reverse_proxy_host: str = ''
+    production_maintenance_enabled: bool = False
+    report_export_worker_enabled: bool = False
+    order_hold_review_hours: int = Field(default=24, ge=1, le=168)
 
     # ── Database ─────────────────────────────────────────────────────────────
     database_url: str = "postgresql://alphazee:changeme@localhost:5433/alphazee_dev"
+    database_pool_size: int = Field(default=8, ge=1, le=64)
+    database_pool_overflow: int = Field(default=4, ge=0, le=64)
+    database_pool_timeout_seconds: int = Field(default=5, ge=1, le=30)
+    database_lock_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    database_statement_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
     catalog_media_root: Path = Path(__file__).resolve().parents[2] / '.local' / 'catalog-media'
     media_probe_timeout: int = Field(default=15, ge=1, le=60)
     media_decode_timeout: int = Field(default=30, ge=1, le=120)
+    upload_body_idle_timeout_seconds: int = Field(default=30, ge=1, le=120)
+    catalog_upload_account: str = Field(default='', pattern=r'^(?:[a-z0-9]{3,24})?$')
+    catalog_upload_container: str = 'catalog-originals'
+    catalog_upload_photo_limit: int = Field(default=300 * 1024**2, ge=1, le=5 * 1024**3)
+    catalog_upload_video_limit: int = Field(default=5 * 1024**3, ge=1, le=5 * 1024**3)
+    catalog_original_retention_hours: int = Field(default=48, ge=0, le=168)
+    catalog_upload_enabled: bool = False
+    catalog_decoder_socket: str = ''
+    receipt_decoder_socket: str = ''
+    media_decoder_required: bool = False
 
     # ── Application ───────────────────────────────────────────────────────────
     app_env: str = "development"

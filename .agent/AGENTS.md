@@ -40,9 +40,9 @@ Production checkout enabled 2026-11-08; see `.context/live_checkout_activation.m
 - Money uses integer paisas, with exact PKR conversion. Preserve immutable purchased item, price, supplier-cost and address snapshots; archive referenced catalog records.
 - Availability depends on active catalog/supplier mappings, confirmed owner availability and available inventory. Keep physical, reserved and available stock distinct. Reuse existing reservation, concurrency, adjustment, dispatch and inspection services.
 - Open shortages and pending legacy ownership review block new sales without cancelling holds. Returned owned lots preserve exact original costs through resale; only newly acquired vendor units incur snapshotted liabilities. Never invent historical ownership or retroactive charges.
-- Supplier acceptance precedes bank instruction handoff. Preview is read-only; explicit handoff starts the four-hour window. Proof is evidence only. Expiry requires explicit funds review before releasing stock.
-- Keep order, payment, delivery and settlement states separate. COD delivery is not cash remittance. Refund completion creates a liability; actual payment is recorded separately. Receipt alone does not restock: inspection determines sellable quantities.
-- Reuse existing financial definitions. Distinguish delivered sales, cash, courier-held COD, refunds and estimated contribution. Never present contribution as final net profit.
+- Supplier acceptance precedes bank instruction handoff. Explicit handoff starts the four-hour payment window. The worker may release an expired unconfirmed bank hold with no funds or fulfillment evidence. Once confirmed, bank orders require an explicit funds review before release. Proof is evidence only.
+- Keep order, payment, delivery and settlement states separate. COD delivery is not cash remittance. Refund completion creates a liability; actual payment is recorded separately. Owner-approved shipping and goodwill adjustments require a private reason and share the verified order ceiling. Receipt alone does not restock: inspection determines sellable quantities.
+- Reuse existing financial definitions. Supplier payments and advances share a per-supplier posted transfer or voucher reference. Incoming refunds have a separate scope. Distinguish delivered sales, cash, courier-held COD, refunds and estimated contribution. Never present contribution as final net profit.
 - Media stays outside PostgreSQL in durable per-project volumes. Back up DB and media together. Product media is public; private payment evidence must remain separate.
 - Selected-catalog export is read-only. Import only into the guarded lab, remap references, validate media, default to drafts and apply explicitly chosen audited stock. Never copy customers, orders, credentials, sessions or reservations.
 
@@ -73,3 +73,9 @@ Azure: live CI/CD verified at alphazee.tech, migration head `d3f8a1c9e2b4`. See 
 Finance/admin brief: `.context/vendor_finance_admin_implementation_guide.md` (VF0–VF8); latest stock-portal refinement: `.context/vendor_stock_portal_implementation_guide.md`. Optional vendor linking requires AlphaZee-managed inventory support. AlphaZee bears RTO/return costs; payable triggers/credits remain undecided. Preserve ongoing VF work. Reviews: `.context/vendor_stock_and_money_review.md`, `.context/production_readiness_summary.md`.
 
 Context: `.context/summary.md`, `owner_catalog_phase_status.json`, and M3/M7/M8 runbooks. Older `docs/` proposals may be superseded. Update this guide and relevant `.context/` records after meaningful work.
+
+Backend hardening is tracked in `docs/backend-hardening-progress.md`. The `audit/backend-hardening` branch has isolated test evidence and open production-equivalent staging checks. The Azure resource group named `alphazee-staging` contains the live application host.
+
+The hardening candidate requires separate private `MIGRATION_DATABASE_URL` and `RUNTIME_DATABASE_URL` values before deployment. See the [production Docker runbook](../.context/docker_deployment_runbook.md#production-on-a-docker-host) for role adoption and restore.
+
+Production Compose uses credential-free media decoders. For rolling releases, online backups, and recovery, see `.context/cicd_runbook.md`.

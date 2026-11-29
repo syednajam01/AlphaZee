@@ -29,6 +29,7 @@ from app.schemas.vendor_portal import (
     VendorStockListResponse,
 )
 from app.services import vendor_portal as vp_service
+from app.services.client_address import client_address
 from app.services.passwords import DUMMY_HASH, verify_password
 from app.services.vendor_session_store import (
     consume_vendor_login_attempt,
@@ -55,7 +56,7 @@ def vendor_login_endpoint(
     response: Response,
     db: Session = Depends(get_db),
 ) -> VendorSessionResponse:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = client_address(request)
     if consume_vendor_login_attempt(db, payload.username, client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

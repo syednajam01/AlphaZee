@@ -1,6 +1,7 @@
 import { createOverlay } from '../utils/overlay.js';
 import { cart } from '../utils/cart.js';
 import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
+import { getPendingCheckoutAttempt } from '../utils/api.js';
 import { storeConfig } from '../data/store-config.js';
 import { buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 import { formatPkr } from '../utils/money.js';
@@ -88,6 +89,7 @@ export function createCartDrawer(onCheckout, onExplore) {
       `;
       footer.style.opacity = '0.5';
       checkoutBtn.disabled = true;
+      checkoutBtn.textContent = 'Proceed to Checkout';
       alertBox.style.display = 'none';
 
       itemsContainer.querySelector('#btn-cart-explore')?.addEventListener('click', () => {
@@ -191,10 +193,16 @@ export function createCartDrawer(onCheckout, onExplore) {
     }
     drawer.querySelector('#checkout-availability').textContent = availability.checkoutEnabled
       ? (availability.testMode ? 'SAMPLE / TEST checkout. No real orders.' : 'Review your items and continue to checkout.') : CHECKOUT_UNAVAILABLE;
+    const button = drawer.querySelector('#btn-checkout');
     if (!availability.checkoutEnabled) {
-      const button = drawer.querySelector('#btn-checkout');
       button.disabled = true;
       button.textContent = 'Checkout unavailable';
+    } else if (getPendingCheckoutAttempt()) {
+      drawer.querySelector('#cart-footer').style.opacity = '1';
+      button.disabled = false;
+      button.textContent = 'Check Previous Order';
+      button.classList.add('btn-primary');
+      button.classList.remove('btn-secondary');
     }
   }
   cart.subscribe(renderWithCapabilities);

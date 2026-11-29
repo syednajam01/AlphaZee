@@ -5,16 +5,21 @@ Configuration is root-owned /etc/alphazee-cicd.json; see the runbook before inst
 """
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 from datetime import datetime, timezone
 import json
 import os
 import platform
 from pathlib import Path, PurePosixPath
+from queue import Empty, Queue
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
 import time
 from urllib.request import urlopen
 
@@ -51,8 +56,18 @@ def read_json(path):
 def atomic_json(path, data):
     path = Path(path)
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(data, indent=2) + '\n')
+    with temporary.open('w', encoding='utf-8') as stream:
+        json.dump(data, stream, indent=2)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
     temporary.replace(path)
+    if os.name == 'posix':
+        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 def validate_manifest(data):
@@ -84,6 +99,10 @@ def validate_config(config):
         raise DeploymentError('Inspect and set existing volume names before deployment')
     if not isinstance(config.get('expected_checkout_enabled'), bool):
         raise DeploymentError('Record the existing checkout setting')
+    if not isinstance(config.get('rolling_release_enabled', False), bool):
+        raise DeploymentError('rolling_release_enabled must be a boolean')
+    if config.get('rolling_release_enabled') and config.get('online_media_backup') is False:
+        raise DeploymentError('Rolling releases require online media backups')
     if not config.get('compose_files') or any(not PurePosixPath(path).is_absolute() for path in config['compose_files']):
         raise DeploymentError('Existing Compose files must be explicitly inventoried')
     if not re.fullmatch('[a-z0-9]{3,24}', config.get('backup_storage_account', '')):
@@ -139,12 +158,15 @@ class Deployer:
         if issues:
             raise DeploymentError('VM prerequisites incomplete: ' + '; '.join(issues))
 
-    def compose(self, files, *args, env_file=None, **kwargs):
+    def compose_command(self, files, *args, env_file=None):
         command = ['docker', 'compose', '--project-name', self.config['project'], '--env-file', env_file or self.environment,
                    '--project-directory', self.config['deployment_dir']]
         for path in files:
             command += ['-f', path]
-        return run(command + list(args), **kwargs)
+        return command + list(args)
+
+    def compose(self, files, *args, env_file=None, **kwargs):
+        return run(self.compose_command(files, *args, env_file=env_file), **kwargs)
 
     def live(self, *args, **kwargs):
         return self.compose(self.config['compose_files'], *args, **kwargs)
@@ -162,6 +184,11 @@ class Deployer:
         for service, expected in (('db', [('pgdata', '/var/lib/postgresql/data')]),
                                   ('api', [('catalog_media', '/var/lib/alphazee/catalog-media')]),
                                   ('web', [('caddy_data', '/data'), ('caddy_config', '/config')])):
+            if service == 'api' and self.rolling_state.exists():
+                release = read_json(self.rolling_state)['current']
+                if release.get('slot'):
+                    self.check_mounts(self.slot_compose(release, 'ps', '-q', 'release-api'), expected)
+                    continue
             container = self.live('ps', '-q', service)
             if not container:
                 try:
@@ -169,27 +196,86 @@ class Deployer:
                 except DeploymentError:
                     self.live('up', '-d', '--no-deps', service)
                 container = self.live('ps', '-q', service)
-            if not container or '\n' in container:
-                raise DeploymentError('Expected one running container for each production service')
-            actual = json.loads(run(['docker', 'inspect', container]))[0]
-            mounts = {(item.get('Name'), item['Destination']) for item in actual['Mounts'] if item['Type'] == 'volume'}
-            if not {(self.config['volumes'][key], target) for key, target in expected} <= mounts:
-                raise DeploymentError('Existing container mounts do not match the recorded volume identities')
+            self.check_mounts(container, expected)
 
-    def override(self, directory, api, web):
+    def check_mounts(self, container, expected):
+        if not re.fullmatch(r'[0-9a-f]{12,64}', container):
+            raise DeploymentError('Expected one running container for each production service')
+        actual = json.loads(run(['docker', 'inspect', container]))[0]
+        mounts = {(item.get('Name'), item['Destination']) for item in actual['Mounts'] if item['Type'] == 'volume'}
+        if not {(self.config['volumes'][key], target) for key, target in expected} <= mounts:
+            raise DeploymentError('Existing container mounts do not match the recorded volume identities')
+
+    def override(self, directory, api, web, catalog_worker=False, media_decoders=False):
         path = Path(directory) / 'images.json'
-        atomic_json(path, {'services': {'api': {'image': api}, 'migrate': {'image': api}, 'web': {'image': web}},
+        services = {'api': {'image': api}, 'migrate': {'image': api}, 'web': {'image': web}}
+        if catalog_worker:
+            services['api']['environment'] = {'CATALOG_UPLOAD_ENABLED': 'true'}
+            services['catalog-worker'] = {'image': api}
+        if media_decoders:
+            services.update({name: {'image': api} for name in ('media-decoder', 'receipt-decoder')})
+        atomic_json(path, {'services': services,
                            'volumes': {key: {'name': value, 'external': True} for key, value in self.config['volumes'].items()}})
         return path
 
+    def running_catalog_worker(self):
+        container = run(['docker', 'ps', '-q', '--filter', f"label=com.docker.compose.project={self.config['project']}",
+                         '--filter', 'label=com.docker.compose.service=catalog-worker'])
+        if container and not re.fullmatch(r'[0-9a-f]{12,64}', container):
+            raise DeploymentError('Expected at most one catalog upload worker.')
+        return container
+
     def snapshot_environment(self, directory):
         path = Path(directory) / '.env.snapshot'
-        shutil.copyfile(self.environment, path)
+        original = self.environment.read_bytes()
+        path.write_bytes(original)
         path.chmod(0o600)
-        return {'env_file': str(path), 'env_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        return {'env_file': str(path), 'env_sha256': hashlib.sha256(original).hexdigest()}
+
+    def snapshot_database_role_environment(self, directory):
+        snapshot = self.snapshot_environment(directory)
+        path = Path(snapshot['env_file'])
+        original = path.read_bytes()
+        keys = (b'MIGRATION_DATABASE_URL', b'RUNTIME_DATABASE_URL')
+        declared = [key for key in keys if re.search(rb'(?m)^[ \t]*(?:export[ \t]+)?' + key + rb'[ \t]*=', original)]
+        if declared:
+            if len(declared) != len(keys):
+                raise DeploymentError('Set both database role URLs together or let the release provision both.')
+            return snapshot
+
+        credentials = self.state / 'database-roles.env'
+        if credentials.is_symlink():
+            raise DeploymentError('Generated database role configuration must be a private regular file.')
+        if not credentials.exists():
+            database = self.live('exec', '-T', 'db', 'sh', '-c', 'printf %s "$POSTGRES_DB"')
+            if not re.fullmatch('[a-zA-Z0-9_]{1,63}', database):
+                raise DeploymentError('Configure individual database role URLs for this database name.')
+            with TemporaryDirectory(dir=self.state) as temporary:
+                filename = Path(temporary) / 'roles.env'
+                suffix = secrets.token_hex(6)
+                with filename.open('x', encoding='ascii') as stream:
+                    filename.chmod(0o600)
+                    for key, role in zip(keys, ('alphazee_migrate', 'alphazee_runtime')):
+                        stream.write(f'{key.decode()}=postgresql://{role}_{suffix}:{secrets.token_urlsafe(32)}'
+                                     f'@db:5432/{database}\n')
+                filename.replace(credentials)
+        if not credentials.is_file() or (os.name == 'posix' and (
+                credentials.stat().st_uid != os.geteuid() or credentials.stat().st_mode & 0o077)):
+            raise DeploymentError('Generated database role configuration must be owned by the deployment account and private.')
+        supplement = credentials.read_bytes()
+        with path.open('ab') as stream:
+            stream.write(b'\n' + supplement)
+        snapshot['database_roles_sha256'] = hashlib.sha256(supplement).hexdigest()
+        return snapshot
 
     def can_restore(self, current_head, target, compatible):
         # Do not silently reopen checkout or restore old bank credentials after a deliberate config change.
+        role_digest = target.get('database_roles_sha256')
+        if role_digest:
+            credentials = self.state / 'database-roles.env'
+            if (credentials.is_symlink() or not credentials.is_file()
+                    or hashlib.sha256(credentials.read_bytes()).hexdigest() != role_digest):
+                return False
         return (hashlib.sha256(self.environment.read_bytes()).hexdigest() == target.get('env_sha256')
                 and rollback_allowed(current_head, target['head'], compatible))
 
@@ -212,6 +298,70 @@ class Deployer:
                     **self.snapshot_environment(directory)}
         atomic_json(current_file, baseline)
         return baseline
+
+    @contextmanager
+    def media_backup_snapshot(self):
+        # Keep the database snapshot alive for pg_dump. The media lock only needs
+        # to cover establishing the snapshot and pinning its files.
+        command = self.compose_command(self.config['compose_files'], 'exec', '-T', 'db', 'sh', '-c',
+            'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"')
+        with subprocess.Popen([str(arg) for arg in command], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0) as process:
+            def read_lines(count):
+                response = Queue(maxsize=1)
+                Thread(target=lambda: response.put([process.stdout.readline() for _ in range(count)]),
+                       daemon=True).start()
+                return response.get(timeout=15)
+
+            def release_media_lock():
+                process.stdin.write(b"SELECT pg_advisory_unlock(7814620193981);\n")
+                if read_lines(1)[0].strip() != b't':
+                    raise DeploymentError('Could not release the media backup lock.')
+
+            try:
+                process.stdin.write(b"SET lock_timeout = '8s';\n"
+                    b"SELECT json_build_object('lock', 1) FROM pg_advisory_lock(7814620193981);\n"
+                    b"BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL idle_in_transaction_session_timeout = '5min';\n"
+                    b"SELECT json_build_object('snapshot', pg_export_snapshot(), 'keys', "
+                    b"ARRAY(SELECT storage_key FROM media_assets WHERE state='ready' ORDER BY storage_key));\n")
+                acquired, snapshot = read_lines(2)
+                if not acquired or json.loads(acquired).get('lock') != 1:
+                    raise DeploymentError('Could not acquire the media backup lock.')
+                result = json.loads(snapshot)
+                if (not re.fullmatch(r'[0-9A-Fa-f-]+', result.get('snapshot', ''))
+                        or any(not re.fullmatch(r'[0-9a-f]{32}\.(jpg|png|webp|mp4|webm)', key)
+                               for key in result['keys'])):
+                    raise DeploymentError('Invalid media backup manifest.')
+                yield result, release_media_lock
+                process.stdin.write(b"COMMIT;\n\\q\n")
+                if process.wait(timeout=15):
+                    raise DeploymentError('Media backup lost its database snapshot.')
+            except (OSError, ValueError, KeyError, Empty, subprocess.TimeoutExpired):
+                raise DeploymentError('Unable to capture a consistent online media backup.') from None
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    def capture_online_backup(self, directory, mount):
+        # A hard link preserves published bytes on the same filesystem if an owner
+        # deletes or replaces the object while the database dump or archive runs.
+        with TemporaryDirectory(prefix='.backup-', dir=mount) as temporary:
+            pinned = Path(temporary) / 'objects'
+            pinned.mkdir()
+            with self.media_backup_snapshot() as (manifest, release_media_lock):
+                for key in manifest['keys']:
+                    source = Path(mount) / 'objects' / key
+                    if source.is_symlink() or not source.is_file():
+                        raise DeploymentError('A published media file is unavailable for backup.')
+                    os.link(source, pinned / key)
+                release_media_lock()
+                with (directory / 'database.dump').open('wb') as stream:
+                    self.live('exec', '-T', 'db', 'sh', '-c',
+                              'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --snapshot="$1"',
+                              'pg_dump', manifest['snapshot'], output=stream)
+            files = directory / 'media-objects.txt'
+            files.write_text(''.join(f'objects/{key}\n' for key in manifest['keys']), encoding='ascii')
+            run(['tar', '-C', temporary, '-czf', directory / 'media.tar.gz', '-T', files])
 
     def backup(self, sha):
         run(['az', 'login', '--identity', '--output', 'none'])
@@ -239,22 +389,31 @@ class Deployer:
             raise DeploymentError('Not enough free disk to capture a backup without endangering the running database')
         directory = self.state / 'backups' / (sha + '-' + str(time.time_ns()))
         directory.mkdir(parents=True, mode=0o700)
-        # These are the only app writers in the inventoried architecture. Other jobs must be quiesced separately.
-        self.live('stop', '--timeout', '60', 'api')
-        try:
-            dump = directory / 'database.dump'
-            with dump.open('wb') as stream:
-                self.live('exec', '-T', 'db', 'sh', '-c',
-                          'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc', output=stream)
-            with dump.open('rb') as stream:
-                self.live('exec', '-T', 'db', 'pg_restore', '--list', stdin=stream)
-            # tar is system-provided on the Linux VM; originals are only read.
-            run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '.'])
-        finally:
+        online_backup = self.config.get('online_media_backup', True) is not False
+        if self.rolling_state.exists() and not online_backup:
+            raise DeploymentError('Rolling releases require online media backups')
+        if online_backup:
+            self.capture_online_backup(directory, mount)
+        else:
+            worker = self.running_catalog_worker()
+            if worker:
+                run(['docker', 'stop', '--time', '60', worker])
             try:
-                self.live('start', 'api')
-            except DeploymentError:
-                self.live('up', '-d', '--no-deps', 'api')
+                self.live('stop', '--timeout', '60', 'api')
+                with (directory / 'database.dump').open('wb') as stream:
+                    self.live('exec', '-T', 'db', 'sh', '-c',
+                              'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc', output=stream)
+                run(['tar', '-C', mount, '-czf', directory / 'media.tar.gz', '.'])
+            finally:
+                try:
+                    self.live('start', 'api')
+                except DeploymentError:
+                    self.live('up', '-d', '--no-deps', 'api')
+                finally:
+                    if worker:
+                        run(['docker', 'start', worker])
+        with (directory / 'database.dump').open('rb') as stream:
+            self.live('exec', '-T', 'db', 'pg_restore', '--list', stdin=stream)
         # Resume customer traffic before uploading the captured, consistent snapshot.
         account = self.config['backup_storage_account']
         container = self.config['backup_container']
@@ -272,7 +431,9 @@ class Deployer:
         receipt = directory / 'receipt.json'
         atomic_json(receipt, {'sha': sha, 'reference': reference, 'schema_head': self.database_head(),
                     'database_bytes': database_bytes, 'media_bytes': media_bytes,
-                    'created_at': datetime.now(timezone.utc).isoformat(), 'database_and_media_quiesced': True})
+                    'created_at': datetime.now(timezone.utc).isoformat(),
+                    'database_and_media_quiesced': not online_backup,
+                    'database_snapshot_and_media_lock': online_backup})
         # Completion manifest is uploaded last. A partial upload never counts as a matched recovery set.
         run(['az', 'storage', 'blob', 'upload', '--auth-mode', 'login', '--account-name', account,
              '--container-name', container, '--name', prefix + '/receipt.json', '--file', receipt,
@@ -325,12 +486,218 @@ class Deployer:
         raise DeploymentError(f'HTTPS smoke checks failed: {last}') from last
 
     def activate(self, release):
-        for service in ('api', 'web'):
+        worker = self.running_catalog_worker()
+        if worker:
+            run(['docker', 'stop', '--time', '60', worker])
+        services = ('catalog-worker', 'api', 'web') if release.get('catalog_worker') else ('api', 'web')
+        if release.get('media_decoders'):
+            services = ('media-decoder', 'receipt-decoder') + services
+        for service in services:
             self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '120', service,
                          env_file=release['env_file'])
         self.smoke(release)
 
+    @property
+    def rolling_state(self):
+        return self.state / 'rolling.json'
+
+    def edge(self):
+        container = self.live('ps', '-q', 'web')
+        if not re.fullmatch(r'[0-9a-f]{12,64}', container):
+            raise DeploymentError('Expected one stable Caddy container')
+        return container
+
+    def slot_project(self, release):
+        slot = release['slot']
+        if slot not in ('blue', 'green'):
+            raise DeploymentError('Invalid release slot')
+        return f"{self.config['project']}-{slot}"
+
+    def upstream(self, release):
+        return self.slot_project(release) + '-api' if release.get('slot') else 'api'
+
+    def slot_compose(self, release, *args):
+        command = self.compose_command(release['files'] + [release['slot_file']], *args, env_file=release['env_file'])
+        command[command.index('--project-name') + 1] = self.slot_project(release)
+        return run(command)
+
+    def prepare_slot(self, directory, release, slot, edge):
+        release = dict(release, slot=slot, slot_file=str(directory / 'slot.json'))
+        networks = json.loads(run(['docker', 'inspect', '--format', '{{json .NetworkSettings.Networks}}', edge]))
+        if len(networks) != 1 or set(networks) != {self.config['project'] + '_default'}:
+            raise DeploymentError('The stable edge must use the production Compose network')
+        api = {'extends': {'file': release['files'][0], 'service': 'api'}, 'image': release['api'],
+               'networks': {'default': {'aliases': [self.upstream(release)]}}}
+        if release.get('catalog_worker'):
+            api['environment'] = {'CATALOG_UPLOAD_ENABLED': 'true'}
+        # Decoder sockets and scratch belong to the slot. Database and catalog bytes are shared.
+        atomic_json(release['slot_file'], {'services': {'release-api': api},
+                    'networks': {'default': {'name': next(iter(networks)), 'external': True}}})
+        self.slot_compose(release, 'config', '--quiet')
+        return release
+
+    def stage_assets(self, release):
+        sha = release['sha']
+        if not re.fullmatch(r'[0-9a-f]{40}', sha):
+            raise DeploymentError('Invalid storefront release')
+        # The image is compared to its manifest before publishing files into the edge volume.
+        run(['docker', 'run', '--rm', '--network', 'none', '--read-only',
+             '--volume', self.config['volumes']['caddy_config'] + ':/edge',
+             '--entrypoint', 'sh', release['web'], '-eu', '-c',
+             'test -s /srv/index.html; test -d /srv/assets; '
+             'test -z "$(find /srv -type l -print -quit)"; '
+             'test "$(cat /srv/release.json)" = "$(printf \'{"sha":"%s"}\' "$1")"; '
+             'root=/edge/alphazee-releases; mkdir -p "$root"; '
+             'tmp=$(mktemp -d "$root/.stage-XXXXXXXX"); trap \'rm -rf "$tmp"\' EXIT; '
+             'cp -R /srv/. "$tmp"; chmod 755 "$tmp"; '
+             'if ! test -d "$root/$1"; then mv "$tmp" "$root/$1"; fi',
+             'stage-assets', sha])
+
+    def start_slot(self, release):
+        if not release.get('slot'):
+            services = []
+            if release.get('media_decoders'):
+                services.extend(('media-decoder', 'receipt-decoder'))
+            if release.get('catalog_worker'):
+                services.append('catalog-worker')
+            services.append('api')
+            for service in services:
+                self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build', '--no-recreate',
+                             '--wait', '--wait-timeout', '120', service, env_file=release['env_file'])
+            self.check_mounts(self.compose(release['files'], 'ps', '-q', 'api', env_file=release['env_file']),
+                              [('catalog_media', '/var/lib/alphazee/catalog-media')])
+            return
+        services = ['media-decoder', 'receipt-decoder']
+        if release.get('catalog_worker'):
+            services.append('catalog-worker')
+        services.append('release-api')
+        for service in services:
+            self.slot_compose(release, 'up', '-d', '--no-deps', '--no-build', '--wait', '--wait-timeout', '120', service)
+        container = self.slot_compose(release, 'ps', '-q', 'release-api')
+        self.check_mounts(container, [('catalog_media', '/var/lib/alphazee/catalog-media')])
+        run(['docker', 'exec', container, 'python', '-c',
+             'import json, sys, urllib.request; '
+             'base = "http://127.0.0.1:8000/api/v1/"; '
+             'read = lambda path: json.load(urllib.request.urlopen(base + path, timeout=4)); '
+             'assert read("release")["sha"] == sys.argv[1]; '
+             'caps = read("storefront/capabilities"); '
+             'assert caps["test_mode"] is False and caps["checkout_enabled"] == (sys.argv[2] == "true"); '
+             'assert isinstance(read("products")["products"], list)',
+             release['sha'], str(self.config['expected_checkout_enabled']).lower()])
+
+    def stop_slot(self, release):
+        if release.get('slot'):
+            self.slot_compose(release, 'stop', '--timeout', '360', 'release-api')
+            if release.get('catalog_worker'):
+                self.slot_compose(release, 'stop', '--timeout', '60', 'catalog-worker')
+            self.slot_compose(release, 'stop', 'media-decoder', 'receipt-decoder')
+        else:
+            self.live('stop', '--timeout', '360', 'api')
+            worker = self.running_catalog_worker()
+            if worker:
+                run(['docker', 'stop', '--time', '60', worker])
+            if release.get('media_decoders'):
+                self.compose(release['files'], 'stop', 'media-decoder', 'receipt-decoder', env_file=release['env_file'])
+
+    @staticmethod
+    def web_root(release):
+        if not release.get('slot'):
+            return '/srv'
+        sha = release['sha']
+        if not re.fullmatch(r'[0-9a-f]{40}', sha):
+            raise DeploymentError('Invalid storefront release')
+        return '/config/alphazee-releases/' + sha
+
+    def set_edge_route(self, edge, target, fallback):
+        if target.get('slot'):
+            template = Path(target['edge_template']).read_text(encoding='utf-8')
+        elif fallback.get('slot'):
+            template = Path(fallback['edge_template']).read_text(encoding='utf-8')
+        else:
+            raise DeploymentError('Expected a rolling storefront template')
+        substitutions = {'{$ALPHAZEE_API_UPSTREAM:api:8000}': self.upstream(target) + ':8000',
+                         '{$ALPHAZEE_WEB_ROOT:/srv}': self.web_root(target),
+                         '{$ALPHAZEE_FALLBACK_ROOT:/srv}': self.web_root(fallback)}
+        for token, value in substitutions.items():
+            if token not in template:
+                raise DeploymentError('The storefront image lacks the rolling release configuration')
+            template = template.replace(token, value)
+        self.load_edge(edge, template)
+
+    @staticmethod
+    def load_edge(edge, template):
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / 'Caddyfile'
+            config.write_text(template + '\n', encoding='utf-8')
+            with config.open('rb') as source:
+                run(['docker', 'exec', '-i', edge, 'sh', '-eu', '-c',
+                     'file=/config/alphazee-edge.Caddyfile; next=$(mktemp /config/.release-XXXXXXXX); '
+                     'legacy=$(mktemp /etc/caddy/.release-XXXXXXXX); '
+                     'trap \'rm -f "$next" "$legacy"\' EXIT; cat > "$next"; cp "$next" "$legacy"; '
+                     'caddy validate --config "$next" --adapter caddyfile; '
+                     'caddy reload --config "$next" --adapter caddyfile; '
+                     'mv "$next" "$file"; mv "$legacy" /etc/caddy/Caddyfile'], stdin=source)
+
+    def finish_rolling(self, ledger, target, *, stage):
+        current = ledger['current']
+        edge = self.edge()
+        # Durable intent lets the next invocation repair an interrupted Caddy/state update.
+        previous_route = run(['docker', 'exec', edge, 'sh', '-ec',
+                              'file=/config/alphazee-edge.Caddyfile; '
+                              'if ! test -s "$file"; then file=/etc/caddy/Caddyfile; fi; cat "$file"'])
+        pending = dict(ledger, pending=target, previous_route=previous_route, switch_started=False)
+        atomic_json(self.rolling_state, pending)
+        if stage:
+            self.stage_assets(target)
+        self.start_slot(target)
+        if target['sha'] != 'bootstrap':
+            reach = run(['docker', 'exec', edge, 'wget', '-q', '-O', '-', '-T', '5',
+                         'http://' + self.upstream(target) + ':8000/api/v1/release'])
+            reply = json.loads(reach)
+            if not isinstance(reply, dict) or reply.get('sha') != target['sha']:
+                raise DeploymentError('Caddy cannot reach the intended API revision')
+        pending['switch_started'] = True
+        atomic_json(self.rolling_state, pending)
+        self.set_edge_route(edge, target, current)
+        self.smoke(target)
+        promoted = dict(target, sequence=max(current['sequence'], target['sequence']))
+        atomic_json(self.rolling_state, {'current': promoted, 'previous': current})
+        try:
+            self.stop_slot(current)
+            retired = ledger.get('previous')
+            if retired and retired.get('slot') and retired['sha'] != target['sha']:
+                run(['docker', 'exec', edge, 'rm', '-rf', '--', self.web_root(retired)])
+        except DeploymentError:
+            print('Previous release cleanup needs attention. Current routing passed the release checks.', file=sys.stderr)
+
+    def recover_rolling(self):
+        if not self.rolling_state.exists():
+            return None
+        ledger = read_json(self.rolling_state)
+        if target := ledger.get('pending'):
+            current = ledger['current']
+            if ledger.get('switch_started', True):
+                self.start_slot(current)
+                self.load_edge(self.edge(), ledger['previous_route'])
+            self.smoke(current)
+            self.stop_slot(target)
+            del ledger['pending']
+            del ledger['previous_route']
+            ledger.pop('switch_started', None)
+            atomic_json(self.rolling_state, ledger)
+        return ledger
+
     def rollback(self):
+        if ledger := self.recover_rolling():
+            current, previous = ledger['current'], ledger['previous']
+            if not previous or not self.can_restore(self.database_head(), previous, current.get('backward_compatible_heads', [])):
+                raise DeploymentError('Schema compatibility or changed private configuration prevents rollback; use a reviewed forward fix')
+            try:
+                self.finish_rolling(ledger, previous, stage=False)
+            except (DeploymentError, OSError, ValueError):
+                self.recover_rolling()
+                raise
+            return
         current = read_json(self.state / 'current.json')
         previous = read_json(self.state / 'previous.json')
         if not self.can_restore(self.database_head(), previous, current.get('backward_compatible_heads', [])):
@@ -344,9 +711,10 @@ class Deployer:
         manifest = read_json(directory / 'manifest.json')
         validate_manifest(manifest)
         self.check_prerequisites()
+        ledger = self.recover_rolling()
         self.inventory()
         head = self.database_head()
-        previous = self.bootstrap(head)
+        previous = ledger['current'] if ledger else self.bootstrap(head)
         if manifest['sequence'] <= previous['sequence']:
             raise DeploymentError('Stale or already applied workflow sequence')
         if shutil.disk_usage(self.state).free < self.config.get('minimum_free_bytes', 3 * 1024**3):
@@ -372,13 +740,34 @@ class Deployer:
             raise DeploymentError('Candidate must have one migration head')
         if head != target_head and target_head not in manifest['backward_compatible_heads']:
             raise DeploymentError('New migration requires an explicit reviewed backward-compatible head in ops/migration-policy.json')
-        files = [str(directory / 'compose.prod.yml'), str(self.override(directory, manifest['api'], manifest['web']))]
-        environment = self.snapshot_environment(directory)
+        catalog_worker = self.config.get('catalog_upload_worker_enabled') is True
+        files = [str(directory / 'compose.prod.yml'), str(self.override(
+            directory, manifest['api'], manifest['web'], catalog_worker, media_decoders=True))]
+        candidate_compose = directory / 'compose.prod.yml'
+        environment = (self.snapshot_database_role_environment(directory)
+                       if candidate_compose.exists() and 'MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?' in
+                       candidate_compose.read_text(encoding='utf-8') else self.snapshot_environment(directory))
         self.compose(files, 'config', '--quiet', env_file=environment['env_file'])
         backup = self.backup(manifest['sha'])
         # run always creates a new container; never reuse a stale completed migrate job.
         self.compose(files, *migration_args(), env_file=environment['env_file'])
-        release = dict(manifest, head=target_head, files=files, backup=backup, **environment)
+        release = dict(manifest, head=target_head, files=files, backup=backup, catalog_worker=catalog_worker,
+                       media_decoders=True, **environment)
+        if ledger or self.config.get('rolling_release_enabled'):
+            slot = 'green' if previous.get('slot') == 'blue' else 'blue'
+            release = self.prepare_slot(directory, release, slot, self.edge())
+            template = run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'cat',
+                            release['web'], '/etc/caddy/Caddyfile'])
+            path = directory / 'Caddyfile'
+            path.write_text(template + '\n', encoding='utf-8')
+            release['edge_template'] = str(path)
+            try:
+                self.finish_rolling(ledger or {'current': previous, 'previous': None}, release, stage=True)
+            except (DeploymentError, OSError, ValueError):
+                self.recover_rolling()
+                raise
+            atomic_json(directory / 'success.json', release)
+            return
         try:
             self.activate(release)
         except DeploymentError:

@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     JSON,
     String,
     Text,
@@ -112,6 +113,8 @@ class Order(Base):
         ),
         Index("idx_orders_payment_deadline", "payment_deadline_at"),
         Index("idx_orders_payment_review_status", "payment_review_status"),
+        Index("idx_orders_unconfirmed_hold", "unconfirmed_hold_expires_at", "id",
+              postgresql_where=text("unconfirmed_hold_expires_at IS NOT NULL AND order_status = 'placed'")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -251,6 +254,9 @@ class Order(Base):
         nullable=True,
     )
     """Four-hour deadline for bank transfer customers to submit payment proof."""
+
+    unconfirmed_hold_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    hold_released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     payment_instructions_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payment_instructions_channel: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -528,3 +534,12 @@ class PaymentReceipt(Base):
 
     def __repr__(self) -> str:
         return f"<PaymentReceipt id={self.id} order_id={self.order_id} verified={self.verified_at is not None}>"
+
+
+class PrivatePaymentEvidence(Base):
+    __tablename__ = 'private_payment_evidence'
+    __table_args__ = (CheckConstraint('octet_length(content) BETWEEN 1 AND 8388608', name='ck_payment_evidence_size'),)
+
+    receipt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('payment_receipts.id', ondelete='CASCADE'), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

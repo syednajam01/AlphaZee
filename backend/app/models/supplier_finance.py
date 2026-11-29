@@ -32,6 +32,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 
+SUPPLIER_CASH_REFERENCE_INDEX = 'uq_supplier_ledger_cash_reference'
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -166,6 +169,15 @@ class SupplierLedgerEntry(Base):
         Index("idx_supplier_ledger_effective_date", "effective_date"),
         Index("idx_supplier_ledger_order_id", "order_id"),
         Index(
+            SUPPLIER_CASH_REFERENCE_INDEX,
+            "supplier_id",
+            text("(CASE WHEN entry_type = 'refund_received' THEN 'incoming' ELSE 'outgoing' END)"),
+            text("lower(regexp_replace(reference, '^[[:space:]]+|[[:space:]]+$', '', 'g'))"),
+            unique=True,
+            postgresql_where=text("status = 'posted' AND entry_type IN ('payment', 'advance', 'refund_received') "
+                                  "AND NOT legacy_duplicate_reference"),
+        ),
+        Index(
             "uq_supplier_ledger_source_key",
             "source_event_key",
             unique=True,
@@ -191,6 +203,8 @@ class SupplierLedgerEntry(Base):
     direction: Mapped[str] = mapped_column(String(16), nullable=False)
 
     source_event_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    legacy_duplicate_reference: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
 
     order_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

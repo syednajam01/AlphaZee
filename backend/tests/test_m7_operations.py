@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import pytest
 from sqlalchemy import select, func
-from app.models.orders import Order
+from app.models.orders import Order, OrderLine
 from app.models.inventory import StockEvent, StockReservation
 from app.services.orders import cancel_order, verify_bank_payment, CreateOrderDTO, OrderItemDTO, place_order
 from tests.test_orders_integration import _setup_store_catalog
@@ -31,7 +31,15 @@ def test_owner_search_pagination_stable_and_no_implicit_writes(admin_client,db_s
     cancel_order(db_session,order_id=rows[0].id);db_session.flush()
     result=admin_client.get('/api/v1/admin/orders',params={'q':'SAMPLE-M7-','order_status':'cancelled'}).json()
     assert result['total']==1 and result['orders'][0]['id']==str(rows[0].id)
-    assert db_session.scalar(select(func.count(StockReservation.id)).where(StockReservation.stage=='held'))==22
+    review = admin_client.get('/api/v1/admin/orders', params={'q': 'SAMPLE-M7-', 'order_status': 'hold_review'})
+    assert review.status_code == 200, review.text
+    assert review.json()['total'] == 22
+    assert review.json()['hold_review_total'] >= 22
+    assert result['hold_review_total'] == review.json()['hold_review_total']
+    held = select(func.count(StockReservation.id)).select_from(StockReservation).join(
+        OrderLine, OrderLine.id == StockReservation.order_line_id).where(
+        OrderLine.order_id.in_([row.id for row in rows]), StockReservation.stage == 'held')
+    assert db_session.scalar(held) == 22
 
 
 def test_overview_reuses_cash_and_delivered_sales_definitions(admin_client,db_session,sample_owner):

@@ -1,6 +1,6 @@
 import { createOverlay } from '../utils/overlay.js';
 import { createBrandLogo } from './BrandLogo.js';
-import { fetchOrderStatus, fetchExchangeOptions, uploadReceipt, requestOrderReturn, ApiError } from '../utils/api.js';
+import { fetchOrderStatus, fetchExchangeOptions, uploadReceiptFile, requestOrderReturn, ApiError } from '../utils/api.js';
 import { escapeHtml } from '../utils/dom.js';
 import { formatPkr } from '../utils/money.js';
 
@@ -142,10 +142,12 @@ export function createOrderTrackingModal(onClose) {
       </div>
     ` : '';
 
-    const isBankPending = order.payment_method === 'bank_transfer' && order.payment_status === 'pending';
+    const isBankPending = order.payment_method === 'bank_transfer' && order.payment_status === 'pending'
+      && order.order_status !== 'cancelled';
     const uploadReceiptHtml = isBankPending && !order.payment_instructions_sent_at ? `
       <div style="background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--radius-sm); padding: 14px; margin-top: 16px; font-size: 0.8125rem;">
         Awaiting supplier confirmation and official payment instructions. Do not send funds yet.
+        ${order.unconfirmed_hold_expires_at ? `<p>Stock is held until ${escapeHtml(new Date(order.unconfirmed_hold_expires_at).toLocaleString())} while supplier confirmation is pending.</p>` : ''}
       </div>
     ` : isBankPending && order.bank_instructions ? `
       <div style="background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: var(--radius-sm); padding: 14px; margin-top: 16px;">
@@ -164,7 +166,7 @@ export function createOrderTrackingModal(onClose) {
           If you haven't uploaded proof of payment yet, please provide the screenshot URL below:
         </p>
         <form id="track-receipt-form" style="display: flex; flex-direction: column; gap: 8px;">
-          <input type="url" id="track-receipt-url" required placeholder="https://storage.alphazee.pk/receipts/proof.png" style="width: 100%; padding: 8px 12px; border: 1px solid #86EFAC; border-radius: var(--radius-btn); font-size: 0.8125rem;" />
+          <label>Payment proof (PNG or JPEG, up to 8 MiB)<input type="file" id="track-receipt-file" required accept="image/png,image/jpeg" class="form-input" /></label>
           <input type="text" id="track-receipt-ref" placeholder="Bank Reference (Optional)" style="width: 100%; padding: 8px 12px; border: 1px solid #86EFAC; border-radius: var(--radius-btn); font-size: 0.8125rem;" />
           <button type="submit" id="btn-track-upload" class="btn btn-primary" style="align-self: flex-start; padding: 6px 14px; font-size: 0.8125rem;">
             Submit Payment Proof
@@ -212,7 +214,7 @@ export function createOrderTrackingModal(onClose) {
           if (order.order_status === 'cancelled') {
             return `
               <div style="padding: 10px 14px; background: #FEF2F2; border: 1px solid #FCA5A5; border-radius: var(--radius-sm); color: #991B1B; font-weight: 600; font-size: 0.8125rem; margin: 12px 0;">
-                This order has been cancelled.
+                ${order.hold_released_at ? 'This order was cancelled because stock could not be confirmed in time.' : 'This order has been cancelled.'}
               </div>
             `;
           }
@@ -418,7 +420,8 @@ export function createOrderTrackingModal(onClose) {
 
       receiptForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const url = resultsArea.querySelector('#track-receipt-url').value.trim();
+        const file = resultsArea.querySelector('#track-receipt-file').files[0];
+        if (!file) return;
         const ref = resultsArea.querySelector('#track-receipt-ref').value.trim() || null;
 
         uploadBtn.disabled = true;
@@ -426,10 +429,7 @@ export function createOrderTrackingModal(onClose) {
         statusMsg.style.display = 'none';
 
         try {
-          await uploadReceipt(order.order_number, {
-            receipt_image_url: url,
-            bank_reference: ref,
-          });
+          await uploadReceiptFile(order.order_number, file, ref);
           statusMsg.style.color = '#15803D';
           statusMsg.textContent = 'Receipt submitted! Owner will verify funds before dispatch.';
           statusMsg.style.display = 'block';

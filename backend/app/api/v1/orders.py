@@ -15,16 +15,30 @@ from app.schemas.orders import OrderItemRequest
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.dependencies.checkout import require_checkout_enabled
 from app.dependencies.auth import require_trusted_origin
-from app.services.checkout_attempts import mint_checkout_session, require_checkout_session
-from app.models.orders import Order
+from app.services.checkout_attempts import (
+    CheckoutAttemptClosed, checkout_session_hash, lock_checkout_attempt, mint_checkout_session,
+    record_checkout_abandonment, require_checkout_session,
+)
+from app.models.orders import Order, PaymentReceipt
+from app.config import settings
+from app.services.payment_evidence import (
+    payment_evidence_response, store_payment_evidence, validate_payment_evidence,
+)
+from app.upload_intake import RECEIPT_BODY_LIMIT
 from app.models.catalog import Variant
-from app.services.order_access import exchange_access_code, issue_access, require_order_access, set_order_session_cookie
+from app.services.order_access import (
+    consume_checkout_abandonment, exchange_access_code, issue_checkout_access,
+    require_order_access, set_order_session_cookie,
+)
 from app.queries.reservations import InsufficientStockError
 from app.schemas.catalog import CurrencyAmount
 from app.schemas.orders import (
@@ -129,7 +143,7 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
     ]
 
     bank_instructions = None
-    if (order.payment_method == 'bank_transfer' and order.payment_instructions_sent_at
+    if (order.payment_method == 'bank_transfer' and order.order_status != 'cancelled' and order.payment_instructions_sent_at
             and all((order.payment_bank_name_snapshot, order.payment_account_title_snapshot,
                      order.payment_account_number_snapshot, order.payment_iban_snapshot))):
         bank_instructions = BankInstructionsSchema(
@@ -165,6 +179,9 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
         utm_campaign=order.utm_campaign,
         customer_notes=order.customer_notes,
         payment_deadline_at=order.payment_deadline_at,
+        unconfirmed_hold_expires_at=(order.unconfirmed_hold_expires_at
+                                    if order.order_status == 'placed' and order.payment_status == 'pending' else None),
+        hold_released_at=order.hold_released_at,
         payment_instructions_sent_at=order.payment_instructions_sent_at,
         payment_instructions_channel=order.payment_instructions_channel,
         payment_verified_at=order.payment_verified_at,
@@ -198,7 +215,7 @@ def create_customer_order(
     response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=64,
                                   pattern=r'^[A-Za-z0-9_-]+$'),
-    checkout_session_hash: str = Depends(require_checkout_session),
+    checkout_token: str = Depends(require_checkout_session),
     db: Session = Depends(get_db),
 ) -> OrderCreateResponseSchema:
     if payload.idempotency_key and payload.idempotency_key != idempotency_key:
@@ -222,7 +239,7 @@ def create_customer_order(
         utm_campaign=payload.utm_campaign,
         customer_notes=payload.customer_notes,
         idempotency_key=effective_idemp,
-        checkout_session_hash=checkout_session_hash,
+        checkout_session_hash=checkout_session_hash(checkout_token),
         items=[
             OrderItemDTO(variant_id=item.variant_id, quantity=item.quantity)
             for item in payload.items
@@ -231,17 +248,26 @@ def create_customer_order(
 
     try:
         order = place_order(db, dto)
-        access_code, session_token = issue_access(db, order)
+        access_code, session_token = issue_checkout_access(db, order, checkout_token)
         db.commit()
         db.refresh(order)
     except CheckoutAttemptConflict as err:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(err)) from err
+    except CheckoutAttemptClosed as err:
+        db.rollback()
+        raise HTTPException(409, {'code': 'checkout_attempt_closed', 'message': str(err)}) from err
+    except IntegrityError as err:
+        db.rollback()
+        if getattr(getattr(err.orig, 'diag', None), 'constraint_name', None) != 'guard_checkout_attempt_insert':
+            raise
+        raise HTTPException(409, {'code': 'checkout_attempt_closed',
+                                  'message': 'This checkout attempt has ended. Start a new order.'}) from err
     except InsufficientStockError as err:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Unable to place order: {err}",
+            detail={'code': 'insufficient_stock', 'message': f'Unable to place order: {err}'},
         ) from err
     except ValueError as err:
         db.rollback()
@@ -252,6 +278,57 @@ def create_customer_order(
 
     set_order_session_cookie(response, session_token)
     return OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
+
+
+@router.post('/recover', response_model=OrderCreateResponseSchema,
+             dependencies=[Depends(require_checkout_enabled), Depends(require_trusted_origin)])
+def recover_checkout(
+    response: Response,
+    idempotency_key: str = Header(..., alias='Idempotency-Key', min_length=16, max_length=64,
+                                  pattern=r'^[A-Za-z0-9_-]+$'),
+    checkout_token: str = Depends(require_checkout_session),
+    db: Session = Depends(get_db),
+) -> OrderCreateResponseSchema:
+    lock_checkout_attempt(db, idempotency_key)
+    order = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key,
+                                        Order.checkout_session_hash == checkout_session_hash(checkout_token)))
+    if order is None:
+        raise HTTPException(404, 'No order has been confirmed for this checkout yet.')
+    return _confirm_recovered_checkout(db, response, order, checkout_token)
+
+
+@router.post('/abandon', response_model=OrderCreateResponseSchema, responses={204: {'description': 'Attempt closed'}},
+             dependencies=[Depends(require_checkout_enabled), Depends(require_trusted_origin)])
+def abandon_checkout(
+    request: Request,
+    response: Response,
+    idempotency_key: str = Header(..., alias='Idempotency-Key', min_length=16, max_length=64,
+                                  pattern=r'^[A-Za-z0-9_-]+$'),
+    checkout_token: str = Depends(require_checkout_session),
+    db: Session = Depends(get_db),
+) -> OrderCreateResponseSchema | Response:
+    consume_checkout_abandonment(db, request)
+    lock_checkout_attempt(db, idempotency_key)
+    session_hash = checkout_session_hash(checkout_token)
+    order = db.scalar(select(Order).where(Order.idempotency_key == idempotency_key))
+    if order is not None:
+        if order.checkout_session_hash != session_hash:
+            raise HTTPException(409, 'This checkout attempt belongs to another session.')
+        return _confirm_recovered_checkout(db, response, order, checkout_token)
+    try:
+        record_checkout_abandonment(db, idempotency_key, session_hash)
+    except CheckoutAttemptClosed as err:
+        raise HTTPException(409, str(err)) from err
+    db.commit()
+    return Response(status_code=204, headers={'Cache-Control': 'no-store'})
+
+
+def _confirm_recovered_checkout(db, response, order, checkout_token) -> OrderCreateResponseSchema:
+    access_code, session_token = issue_checkout_access(db, order, checkout_token)
+    result = OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
+    db.commit()
+    set_order_session_cookie(response, session_token)
+    return result
 
 
 @router.post('/access', response_model=OrderResponseSchema,
@@ -289,6 +366,8 @@ def upload_order_receipt(
     db: Session = Depends(get_db),
 ) -> OrderResponseSchema:
     order = require_order_access(db, request, order_number=order_number)
+    if settings.is_production:
+        raise HTTPException(410, 'Refresh checkout and upload the payment proof file directly.')
 
     if order.payment_method != "bank_transfer":
         raise HTTPException(
@@ -296,16 +375,69 @@ def upload_order_receipt(
             detail="Receipt upload is only applicable for Bank Transfer orders.",
         )
 
-    upload_payment_receipt(
-        db,
-        order_id=order.id,
-        receipt_image_url=payload.receipt_image_url,
-        bank_reference=payload.bank_reference,
-    )
-    db.commit()
+    try:
+        upload_payment_receipt(
+            db,
+            order_id=order.id,
+            receipt_image_url=payload.receipt_image_url,
+            bank_reference=payload.bank_reference,
+        )
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from error
     db.refresh(order)
 
     return _order_to_response(order)
+
+
+@router.post('/{order_number}/receipt-file', response_model=OrderResponseSchema,
+             dependencies=[Depends(require_trusted_origin)], max_body_size=RECEIPT_BODY_LIMIT,
+             openapi_extra={'requestBody': {'required': True, 'content': {'multipart/form-data': {
+                 'schema': {'type': 'object', 'required': ['file'], 'properties': {
+                     'file': {'type': 'string', 'format': 'binary'},
+                     'bank_reference': {'type': 'string', 'maxLength': 100},
+                 }},
+             }}}})
+async def upload_order_receipt_file(order_number: str, request: Request,
+                                    db: Session = Depends(get_db)) -> OrderResponseSchema:
+    def begin():
+        identifier = require_order_access(db, request, order_number=order_number).id
+        db.rollback()
+        return identifier
+
+    order_id = await run_in_threadpool(begin)
+
+    def save(file, bank_reference):
+        content, content_type = validate_payment_evidence(file.file)
+        # Revocation takes the same order lock. Recheck access after acquiring it.
+        db.scalar(select(Order.id).where(Order.id == order_id).with_for_update())
+        order = require_order_access(db, request, order_id=order_id)
+        try:
+            store_payment_evidence(db, order, content, content_type, bank_reference)
+            db.commit()
+        except ValueError as error:
+            db.rollback()
+            raise HTTPException(409, str(error)) from error
+        db.refresh(order)
+        return _order_to_response(order)
+
+    async with request.form(max_files=1, max_fields=1, max_part_size=1024) as form:
+        file = form.get('file')
+        bank_reference = form.get('bank_reference')
+        if not isinstance(file, UploadFile):
+            raise HTTPException(422, 'Choose one payment proof file.')
+        if bank_reference is not None and (not isinstance(bank_reference, str) or len(bank_reference) > 100):
+            raise HTTPException(422, 'The bank reference can contain at most 100 characters.')
+        return await run_in_threadpool(save, file, bank_reference)
+
+
+@router.get('/{order_number}/payment-evidence/{digest}')
+def download_customer_payment_evidence(order_number: str, digest: str, request: Request,
+                                       db: Session = Depends(get_db)) -> Response:
+    order = require_order_access(db, request, order_number=order_number)
+    url = f'/api/v1/orders/{order.order_number}/payment-evidence/{digest}'
+    return payment_evidence_response(db, PaymentReceipt.receipt_image_url == url)
 
 
 @router.get(

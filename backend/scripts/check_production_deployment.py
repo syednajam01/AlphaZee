@@ -1,9 +1,34 @@
 """Fail closed before a production migration starts with example settings."""
 import os
+import re
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+
+def validate_service_url(database, name, value):
+    try:
+        service = make_url(value)
+    except (ValueError, ArgumentError):
+        raise SystemExit(f'Set a valid {name}.') from None
+    if (service.drivername != database.drivername or service.host != database.host
+            or service.port != database.port or service.database != database.database or service.query
+            or not re.fullmatch(r'[a-z][a-z0-9_]{0,62}', service.username or '')
+            or service.username in {database.username, 'postgres', 'public', 'none', 'current_user', 'session_user'}
+            or service.username.startswith('pg_') or not service.password or len(service.password) < 24
+            or service.password == database.password
+            or any(marker in service.password.upper() for marker in ('REPLACE', 'CHANGEME'))):
+        raise SystemExit(f'{name} must use a distinct login and strong password for the same PostgreSQL database.')
+    return service
+
+
+def validate_database_roles(database):
+    migration = validate_service_url(database, 'MIGRATION_DATABASE_URL', os.environ.get('MIGRATION_DATABASE_URL', ''))
+    runtime = validate_service_url(database, 'RUNTIME_DATABASE_URL', os.environ.get('RUNTIME_DATABASE_URL', ''))
+    if migration.username == runtime.username or migration.password == runtime.password:
+        raise SystemExit('The migration and runtime logins must have different usernames and passwords.')
+    return migration, runtime
 
 
 def main() -> None:
@@ -45,6 +70,8 @@ def main() -> None:
             database.database != os.environ.get('POSTGRES_DB') or
             database.password != os.environ.get('POSTGRES_PASSWORD')):
         raise SystemExit('DATABASE_URL credentials must match the PostgreSQL service configuration.')
+
+    validate_database_roles(database)
 
     print('Production deployment configuration passed preflight.')
 

@@ -85,6 +85,28 @@ def test_image_limit_pixel_limit_and_normalization(admin_client, monkeypatch):
     assert b'<script>' not in admin_client.get(response.json()['url']).content
 
 
+def test_upload_validates_without_a_session_lock_and_rechecks_auth_before_publish(
+    admin_client, db_session, monkeypatch, isolated_media,
+):
+    from sqlalchemy import update
+    from app.models.auth import OwnerSession
+
+    validate = media_storage.validate
+
+    def revoke_during_validation(*args, **kwargs):
+        assert not db_session.in_transaction()
+        result = validate(*args, **kwargs)
+        db_session.execute(update(OwnerSession).values(revoked_at=text('CURRENT_TIMESTAMP')))
+        db_session.commit()
+        return result
+
+    monkeypatch.setattr(media_storage, 'validate', revoke_during_validation)
+    response = admin_client.post('/api/v1/admin/media', files={'file': ('sample.png', image_bytes(), 'image/png')})
+    assert response.status_code == 401, response.text
+    assert not list((isolated_media / 'objects').iterdir())
+    assert not list((isolated_media / 'staging').iterdir())
+
+
 def test_staged_file_compensation_on_database_error(admin_client, db_session, monkeypatch, isolated_media):
     original = db_session.flush
     def fail(*args, **kwargs):
@@ -182,6 +204,31 @@ def test_body_limit_includes_chunked_requests(admin_client, monkeypatch):
     boundary = b'--sample\r\nContent-Disposition: form-data; name="file"; filename="SAMPLE.png"\r\nContent-Type: image/png\r\n\r\n'
     chunks = iter([boundary, image_bytes(), b'\r\n--sample--\r\n'])
     assert admin_client.post('/api/v1/admin/media', content=chunks, headers={'Content-Type': 'multipart/form-data; boundary=sample'}).status_code == 413
+
+
+def test_stalled_body_times_out_without_leaking_an_upload_slot(admin_client, monkeypatch):
+    import asyncio
+    import httpx
+
+    from app.main import app
+
+    monkeypatch.setattr(settings, 'upload_body_idle_timeout_seconds', 0.05)
+
+    async def stalled_body():
+        yield (b'--sample\r\nContent-Disposition: form-data; name="file"; filename="sample.png"\r\n'
+               b'Content-Type: image/png\r\n\r\n' + b'x' * (2 * 1024**2))
+        await asyncio.sleep(10)
+
+    async def post_stalled():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url='http://testserver', headers=admin_client.headers) as client:
+            for _ in range(3):
+                response = await asyncio.wait_for(client.post('/api/v1/admin/media', content=stalled_body(),
+                    headers={'Content-Type': 'multipart/form-data; boundary=sample'}), timeout=4)
+                assert response.status_code == 408
+
+    asyncio.run(post_stalled())
+    assert upload(admin_client)['state'] == 'ready'
 
 
 def test_active_staging_cleanup_lock(admin_client, db_session, test_engine):

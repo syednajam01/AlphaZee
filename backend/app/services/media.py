@@ -2,10 +2,11 @@
 from datetime import datetime, timezone
 import hashlib
 import os
+from stat import S_ISREG
 import uuid
 from sqlalchemy import delete, func, select, text
 from app.models.catalog import Collection, Product
-from app.models.media import MediaAsset, ProductMedia, HeroSlide
+from app.models.media import CatalogUpload, MediaAsset, ProductMedia, HeroSlide
 from app.services.owner_catalog import CatalogError, locked, publication_requirements
 from app.services import media_storage as storage
 
@@ -64,15 +65,31 @@ def ready(db, identifier, kind=None):
     return asset
 
 
-def ingest(db, upload, owner):
+def prepare_variants(source, key, staging, temporary, *, required):
+    outputs = []
+    for variant in storage.VARIANT_SPECS:
+        path = staging / (uuid.uuid4().hex + '.upload')
+        temporary.append(path)
+        try:
+            target = storage.variant_path(key, variant)
+            storage.prepare_image_variant(source, path, variant)
+            outputs.append((path, target))
+        except CatalogError:
+            if required:
+                raise
+    return outputs
+
+
+def ingest(db, upload, owner=None, *, authorize_publication=None, job=None):
     kind, extension, limit = storage.upload_type(upload.filename, upload.content_type)
-    identifier = uuid.uuid4().hex
+    identifier = job.id if job is not None else uuid.uuid4().hex
+    if job is not None:
+        limit = job.byte_size
     staging, _ = storage.paths()
-    path = staging / (identifier + '.upload')
-    final = None
+    path = staging / (uuid.uuid4().hex + '.upload')
+    temporary = [path]
+    published = []
     commit_started = False
-    # Cleanup can recognize an active upload even before its metadata exists.
-    db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': staging_lock_key(identifier)})
     try:
         count = 0
         with path.open('xb') as target:
@@ -81,53 +98,74 @@ def ingest(db, upload, owner):
                 if count > limit:
                     raise CatalogError('media_too_large', f'{kind.title()} exceeds its byte limit', 413)
                 target.write(chunk)
-            target.flush()
-            os.fsync(target.fileno())
-        if count == 0: raise CatalogError('empty_media', 'Choose a nonempty media file')
-        metadata, extension = storage.validate(path, kind, extension)
-        reference_lock(db)
+        if not count:
+            raise CatalogError('empty_media', 'Choose a nonempty media file')
+        metadata, extension = storage.validate(path, kind, extension, optimize=job is not None)
         key = identifier + extension
-        final = storage.object_path(key)
-        os.replace(path, final)
-        with final.open('r+b') as durable:
-            durable.flush()
-            os.fsync(durable.fileno())
+        outputs = [(path, storage.object_path(key))]
+        poster = None
+        if kind == 'image':
+            outputs.extend(prepare_variants(path, key, staging, temporary, required=job is not None))
+        else:
+            poster_id = uuid.uuid4().hex
+            poster_path = staging / (poster_id + '.upload')
+            temporary.append(poster_path)
+            try:
+                if storage.extract_video_poster(path, poster_path):
+                    p_metadata, p_extension = storage.validate(poster_path, 'image', '.jpg')
+                    p_key = poster_id + p_extension
+                    poster_output = storage.object_path(p_key)
+                    variants = prepare_variants(poster_path, p_key, staging, temporary, required=job is not None)
+                    poster = (poster_id, p_key, p_metadata)
+                    outputs.extend([(poster_path, poster_output), *variants])
+            except CatalogError:
+                if job is not None:
+                    raise
+            if job is not None and poster is None:
+                raise CatalogError('missing_poster', 'A video poster could not be created')
+
+        for source, _ in outputs:
+            with source.open('r+b') as durable:
+                os.fsync(durable.fileno())
+        if authorize_publication:
+            owner = authorize_publication()
+        current_job = None
+        if job is not None:
+            current_job = db.get(CatalogUpload, job.id, with_for_update=True, populate_existing=True)
+            if (current_job is None or current_job.state != 'processing' or current_job.attempts != job.attempts
+                    or current_job.next_attempt_at is None
+                    or current_job.next_attempt_at <= db.scalar(select(func.statement_timestamp()))):
+                raise CatalogError('stale_media_claim', 'The media job was reclaimed.', 409)
+        # Preparation uses unique staging names and finishes before taking database locks.
+        db.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': staging_lock_key(path.stem)})
+        reference_lock(db)
+        # A crash after rename leaves unreferenced files for age-based cleanup.
+        for source, output in outputs:
+            os.replace(source, output)
+            published.append(output)
         if os.name != 'nt':
-            descriptor = os.open(str(final.parent), os.O_RDONLY | os.O_DIRECTORY)
-            try: os.fsync(descriptor)
-            finally: os.close(descriptor)
-        # A crash after rename leaves an unreferenced object; age-based cleanup handles it.
+            for directory in {output.parent for output in published}:
+                descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
         creator_id = owner.owner.user_id if hasattr(owner, 'owner') and hasattr(owner.owner, 'user_id') else (getattr(owner, 'user_id', None) or getattr(owner, 'id', None))
+        poster_id = None
+        if poster:
+            poster_id, p_key, p_metadata = poster
+            db.add(MediaAsset(id=poster_id, storage_key=p_key, original_name=f'{upload.filename} poster',
+                              creator_id=creator_id, state='ready', **p_metadata))
+            db.flush()
         asset = MediaAsset(id=identifier, storage_key=key, original_name=upload.filename,
-                           creator_id=creator_id, state='ready', **metadata)
+                           creator_id=creator_id, state='ready', poster_id=poster_id, **metadata)
         db.add(asset)
         db.flush()
-        if kind == 'image':
-            storage.generate_all_variants(key)
-        elif kind == 'video':
-            try:
-                poster_id = uuid.uuid4().hex
-                poster_staging = staging / (poster_id + '.upload')
-                if storage.extract_video_poster(final, poster_staging):
-                    p_meta, p_ext = storage.validate(poster_staging, 'image', '.jpg')
-                    p_key = poster_id + p_ext
-                    p_final = storage.object_path(p_key)
-                    os.replace(poster_staging, p_final)
-                    poster_asset = MediaAsset(
-                        id=poster_id,
-                        storage_key=p_key,
-                        original_name=f"{upload.filename} poster",
-                        creator_id=creator_id,
-                        state='ready',
-                        **p_meta
-                    )
-                    db.add(poster_asset)
-                    db.flush()
-                    storage.generate_all_variants(p_key)
-                    asset.poster_id = poster_asset.id
-                    db.flush()
-            except Exception:
-                pass
+        if current_job is not None:
+            current_job.state = 'ready'
+            current_job.finished_at = datetime.now(timezone.utc)
+            current_job.failure_reason = None
+            current_job.next_attempt_at = None
         result = owner_asset(asset)
         commit_started = True
         db.commit()
@@ -135,11 +173,13 @@ def ingest(db, upload, owner):
     except Exception:
         db.rollback()
         # A lost commit acknowledgment may still mean PostgreSQL committed.
-        # Preserve bytes in that case; cleanup removes only confirmed orphans.
-        if final is not None and not commit_started: final.unlink(missing_ok=True)
+        if not commit_started:
+            for output in published:
+                output.unlink(missing_ok=True)
         raise
     finally:
-        path.unlink(missing_ok=True)
+        for source in temporary:
+            source.unlink(missing_ok=True)
 
 
 def usage(db, identifier):
@@ -613,14 +653,31 @@ def cleanup(db, minimum_age_hours=24, dry_run=True):
     cutoff = datetime.now(timezone.utc).timestamp() - minimum_age_hours * 3600
     candidates = []
     import re
-    for directory in (staging, objects):
+    variants = storage.variants_dir()
+    patterns = {
+        staging: r'[a-f0-9]{32}\.(upload|clean|transcoded\.mp4)',
+        objects: r'[a-f0-9]{32}\.(jpg|png|webp|mp4|webm)',
+        variants: r'([a-f0-9]{32})_(?:thumb|card|stage|full|zoom)(?:\.webp|_[a-f0-9]{32}\.tmp)',
+    }
+    for directory, pattern in patterns.items():
         for path in directory.iterdir():
-            pattern = r'[a-f0-9]{32}\.(upload|clean)' if directory == staging else r'[a-f0-9]{32}\.(jpg|png|webp|mp4|webm)'
-            if path.is_symlink() or not path.is_file() or not re.fullmatch(pattern, path.name) or path.stat().st_mtime >= cutoff: continue
+            match = re.fullmatch(pattern, path.name)
+            if not match:
+                continue
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not S_ISREG(info.st_mode) or info.st_mtime >= cutoff:
+                continue
             if directory == staging and not db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': staging_lock_key(path.stem)}): continue
-            asset = db.scalar(select(MediaAsset).where(MediaAsset.storage_key == path.name)) if directory == objects else None
+            asset = None
+            if directory == objects:
+                asset = db.scalar(select(MediaAsset).where(MediaAsset.storage_key == path.name))
+            elif directory == variants and path.suffix == '.webp':
+                asset = db.get(MediaAsset, match[1])
             if asset is not None and asset.state == 'ready': continue
             candidates.append(str(path.relative_to(directory.parent)))
-            if not dry_run: path.unlink()
+            if not dry_run: path.unlink(missing_ok=True)
     db.commit()
     return {'dry_run': dry_run, 'minimum_age_hours': minimum_age_hours, 'files': candidates}

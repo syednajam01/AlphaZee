@@ -9,18 +9,12 @@ import shutil
 import subprocess
 import uuid
 import warnings
-from PIL import Image, ImageOps, UnidentifiedImageError
-
-Image.MAX_IMAGE_PIXELS = 250_000_000
-
-try:
-    import pillow_heif
-    pillow_heif.register_heif_opener()
-except ImportError:
-    pass
+from functools import lru_cache
+from io import BytesIO
 
 from app.config import settings
-from app.services.owner_catalog import CatalogError
+from app.services.catalog_errors import CatalogError
+from app.services.decoder_client import decode, decoder_socket, receive_output
 
 IMAGE_LIMIT = 100 * 1024 * 1024
 VIDEO_LIMIT = 250 * 1024 * 1024
@@ -66,6 +60,19 @@ CONTENT_TYPE_ALIASES = {
 
 HEIF_MIME_TYPES = {'image/heic-sequence', 'image/heif-sequence', 'image/x-heic', 'image/x-heif'}
 QUICKTIME_MIME_TYPES = {'video/x-quicktime', 'video/mov', 'video/x-mov'}
+
+
+@lru_cache(maxsize=1)
+def load_pillow():
+    from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+
+    Image.MAX_IMAGE_PIXELS = 250_000_000
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    return Image, ImageCms, ImageOps, UnidentifiedImageError
 
 
 def low_priority_cmd(command: list[str]) -> list[str]:
@@ -143,42 +150,48 @@ def ensure_image_variant(key, variant):
     src = object_path(key)
     if not src.is_file():
         raise CatalogError('media_not_found', 'Master media file not found', 404)
+    tmp = target.with_name(f'{target.stem}_{uuid.uuid4().hex}.tmp')
+    try:
+        prepare_image_variant(src, tmp, variant)
+        os.replace(tmp, target)
+        return target
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def prepare_image_variant(src, target, variant):
+    try:
+        if socket_path := decoder_socket('catalog'):
+            with src.open('rb') as source, decode(socket_path, source, src.stat().st_size,
+                                                   'variant', 90, variant=variant) as (response, stream):
+                receive_output(stream, target, response['size'], IMAGE_LIMIT)
+                with target.open('rb') as output:
+                    header = output.read(12)
+                if header[:4] != b'RIFF' or header[8:] != b'WEBP':
+                    raise ValueError('Invalid WebP rendition')
+        else:
+            render_image_variant(src, target, variant)
+    except CatalogError:
+        raise
+    except Exception as error:
+        raise CatalogError('variant_generation_failed', 'Could not generate image variant', 500) from error
+
+
+def render_image_variant(src, target, variant):
+    Image, _, ImageOps, _ = load_pillow()
     spec = VARIANT_SPECS[variant]
     max_dim = spec['max_dim']
-    quality = spec['quality']
-    vdir = variants_dir()
-    tmp = vdir / f'{target.stem}_{os.getpid()}_{uuid.uuid4().hex[:6]}.tmp'
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', Image.DecompressionBombWarning)
-            with Image.open(src) as img:
-                img.load()
-                clean = ImageOps.exif_transpose(img)
-                if clean.mode in ('RGBA', 'LA') or (clean.mode == 'P' and 'transparency' in clean.info):
-                    clean = clean.convert('RGBA')
-                else:
-                    clean = clean.convert('RGB')
-                w, h = clean.size
-                if max(w, h) > max_dim:
-                    clean.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-                clean.save(tmp, format='WEBP', quality=quality, method=6)
-                os.replace(tmp, target)
-                return target
-    except Exception as e:
-        tmp.unlink(missing_ok=True)
-        if isinstance(e, CatalogError):
-            raise
-        raise CatalogError('variant_generation_failed', f'Could not generate image variant: {e}', 500) from e
-
-
-def generate_all_variants(key):
-    ext = Path(key).suffix.lower()
-    if ext in ('.jpg', '.jpeg', '.png', '.webp'):
-        for variant in VARIANT_SPECS:
-            try:
-                ensure_image_variant(key, variant)
-            except Exception:
-                pass
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', Image.DecompressionBombWarning)
+        with Image.open(src) as img:
+            img.load()
+            clean = ImageOps.exif_transpose(img)
+            alpha = clean.mode in ('RGBA', 'LA') or (clean.mode == 'P' and 'transparency' in clean.info)
+            clean = clean.convert('RGBA' if alpha else 'RGB')
+            clean.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            clean.save(target, format='WEBP', quality=spec['quality'], method=6)
+        with Image.open(target, formats=['WEBP']) as rendition:
+            rendition.load()
 
 
 def delete_variants(key):
@@ -193,18 +206,40 @@ def delete_variants(key):
 
 
 def extract_video_poster(video_path: Path, poster_path: Path, max_dim: int = 1600) -> bool:
+    if not (socket_path := decoder_socket('catalog')):
+        return extract_video_poster_native(video_path, poster_path, max_dim)
+    tmp = poster_path.with_name(f'{uuid.uuid4().hex}.clean')
+    try:
+        with video_path.open('rb') as source, decode(socket_path, source, video_path.stat().st_size,
+                                                      'poster', 145, max_dim=max_dim) as (response, stream):
+            if response['size'] == 0:
+                return False
+            receive_output(stream, tmp, response['size'], IMAGE_LIMIT)
+            with tmp.open('rb') as output:
+                if output.read(2) != b'\xff\xd8':
+                    raise ValueError('Invalid JPEG poster')
+        os.replace(tmp, poster_path)
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def extract_video_poster_native(video_path: Path, poster_path: Path, max_dim: int) -> bool:
     """Extract a representative frame from video as high-quality JPEG poster."""
+    scale = (f"scale=w='min({max_dim},iw)':h='min({max_dim},ih)':"
+             'force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709')
     for timestamp in ('0.0', '0.5'):
         cmd = low_priority_cmd([
-            'ffmpeg', '-y', '-v', 'error', '-nostdin',
+            'ffmpeg', '-y', '-v', 'error', '-nostdin', '-threads', '2', '-filter_threads', '2',
+            '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,mp4,matroska,webm',
             '-i', str(video_path),
             '-ss', timestamp,
             '-map', '0:v:0',
             '-dn', '-sn',
-            '-vframes', '1',
-            '-vf', f'scale=min({max_dim}\\,iw):-2:force_original_aspect_ratio=decrease,out_color_matrix=bt709,format=yuv420p',
-            '-f', 'image2',
-            '-c:v', 'mjpeg',
+            '-frames:v', '1',
+            '-vf', scale + ',format=yuvj420p',
+            '-f', 'image2', '-update', '1',
+            '-c:v', 'mjpeg', '-threads:v', '2',
             str(poster_path)
         ])
         try:
@@ -257,7 +292,37 @@ def _probe(command, timeout):
         raise CatalogError('invalid_video', 'The video could not be decoded. Try exporting a fresh copy from Photos.') from None
 
 
-def validate(path: Path, kind, extension):
+def validate(path: Path, kind, extension, *, optimize=False):
+    if not (socket_path := decoder_socket('catalog')):
+        return validate_native(path, kind, extension, optimize=optimize)
+    limit = IMAGE_LIMIT if kind == 'image' else VIDEO_LIMIT
+    tmp = path.with_name(f'{uuid.uuid4().hex}.clean')
+    try:
+        with path.open('rb') as source, decode(socket_path, source, path.stat().st_size,
+                'validate', 2000 if optimize and kind == 'video' else 270,
+                kind=kind, extension=extension, optimize=optimize) as (response, stream):
+            metadata = {key: response['metadata'][key] for key in
+                        ('kind', 'content_type', 'width', 'height', 'duration_ms', 'checksum', 'byte_size')}
+            output_extension = response['extension']
+            allowed_extensions = {'.jpg', '.png', '.webp'} if kind == 'image' else {'.mp4', '.webm'}
+            if (metadata['kind'] != kind or output_extension not in allowed_extensions
+                    or metadata['content_type'] != TYPES[output_extension][0]
+                    or any(type(metadata[key]) is not int or metadata[key] < 1 for key in ('width', 'height'))
+                    or metadata['width'] * metadata['height'] > PIXEL_LIMIT
+                    or (kind == 'image' and metadata['duration_ms'] is not None)
+                    or (kind == 'video' and (type(metadata['duration_ms']) is not int
+                                             or not 1 <= metadata['duration_ms'] <= 120_000))
+                    or not re.fullmatch(r'[a-f0-9]{64}', metadata['checksum'])):
+                raise ValueError('Invalid normalized metadata')
+            receive_output(stream, tmp, metadata['byte_size'], limit, metadata['checksum'])
+        os.replace(tmp, path)
+        return metadata, output_extension
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def validate_native(path: Path, kind, extension, *, optimize=False):
+    Image, ImageCms, ImageOps, UnidentifiedImageError = load_pillow()
     content_type, expected = TYPES[extension]
     try:
         if kind == 'image':
@@ -274,11 +339,23 @@ def validate(path: Path, kind, extension):
                     # Saving a single frame below discards alternate frames and animation.
                     image.load()
                     clean = ImageOps.exif_transpose(image)
-                    if max(clean.width, clean.height) > MAX_WEB_DIM:
-                        clean.thumbnail((MAX_WEB_DIM, MAX_WEB_DIM), Image.Resampling.LANCZOS)
+                    max_dim = 2560 if optimize else MAX_WEB_DIM
+                    if max(clean.width, clean.height) > max_dim:
+                        clean.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
                     width, height = clean.size
 
-                    if detected_format == 'PNG':
+                    if optimize:
+                        mode = 'RGBA' if ('A' in clean.getbands() or 'transparency' in clean.info) else 'RGB'
+                        profile = clean.info.get('icc_profile')
+                        if profile:
+                            if clean.mode in ('P', 'LA', 'L', '1'):
+                                clean = clean.convert(mode)
+                            clean = ImageCms.profileToProfile(clean, BytesIO(profile), ImageCms.createProfile('sRGB'), outputMode=mode)
+                        else:
+                            clean = clean.convert(mode)
+                        save_format, out_extension, out_content_type = 'WEBP', '.webp', 'image/webp'
+                        save_kwargs = {'quality': 83, 'method': 6}
+                    elif detected_format == 'PNG':
                         if clean.mode not in ('RGB', 'RGBA'):
                             clean = clean.convert('RGBA' if 'transparency' in clean.info else 'RGB')
                         save_format = 'PNG'
@@ -303,6 +380,9 @@ def validate(path: Path, kind, extension):
                     normalized = path.with_suffix('.clean')
                     try:
                         clean.save(normalized, format=save_format, **save_kwargs)
+                        if optimize:
+                            with Image.open(normalized) as rendition:
+                                rendition.load()
                         if normalized.stat().st_size > IMAGE_LIMIT:
                             raise CatalogError('media_too_large', f'Validated image exceeds {IMAGE_LIMIT // (1024 * 1024)} MiB', 413)
                         # Multi-frame decoders can retain the source handle after load().
@@ -351,14 +431,14 @@ def validate(path: Path, kind, extension):
             color_trc = stream.get('color_trc', '')
             is_hdr = color_trc in ('arib-std-b67', 'smpte2084')
             is_oversized = (width > 1920 or height > 1920)
-            needs_transcode = (extension == '.mov') or (codec in ('hevc', 'prores', 'dvhe', 'dvh1')) or is_hdr or is_oversized
+            needs_transcode = optimize or (extension == '.mov') or (codec in ('hevc', 'prores', 'dvhe', 'dvh1')) or is_hdr or is_oversized
 
             if needs_transcode:
                 normalized = path.with_suffix('.transcoded.mp4')
                 video_idx = stream.get('index', 0)
                 transcode_cmd = low_priority_cmd([
                     'ffmpeg', '-y', '-v', 'error', '-nostdin', '-threads', '2', '-filter_threads', '2',
-                    '-protocol_whitelist', 'file,pipe',
+                    '-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,mp4,matroska,webm',
                     '-i', str(path),
                     '-map', f'0:{video_idx}',
                 ])
@@ -376,23 +456,31 @@ def validate(path: Path, kind, extension):
                 transcode_cmd.extend([
                     '-vf', ','.join(filters), '-fpsmax', '30',
                     '-c:v', 'libx264', '-threads:v', '2', '-preset', 'veryfast', '-crf', '22',
+                    '-maxrate', '4M', '-bufsize', '8M',
                     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
                     '-c:a', 'aac', '-b:a', '128k',
                     '-movflags', '+faststart', '-map_metadata', '-1', '-map_chapters', '-1',
                     str(normalized)
                 ])
                 try:
-                    _probe(transcode_cmd, max(settings.media_decode_timeout, 120))
+                    _probe(transcode_cmd, 1800 if optimize else max(settings.media_decode_timeout, 120))
                     if normalized.stat().st_size > VIDEO_LIMIT:
                         raise CatalogError('media_too_large', f'Transcoded video exceeds {VIDEO_LIMIT // (1024 * 1024)} MiB', 413)
                     os.replace(normalized, path)
                     extension = '.mp4'
                     content_type = 'video/mp4'
-                    reprobe_out = _probe(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)], settings.media_probe_timeout)
+                    reprobe_out = _probe(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
+                        '-format_whitelist', 'mov,mp4,matroska,webm', '-show_format', '-show_streams',
+                        '-of', 'json', str(path)], settings.media_probe_timeout)
                     reprobe_data = json.loads(reprobe_out)
                     v_stream = [s for s in reprobe_data.get('streams', []) if s.get('codec_type') == 'video'][0]
                     width, height = int(v_stream['width']), int(v_stream['height'])
-                    duration = float(reprobe_data.get('format', {}).get('duration') or v_stream.get('duration') or duration)
+                    output_duration = float(reprobe_data.get('format', {}).get('duration') or v_stream.get('duration') or 0)
+                    if optimize and (v_stream.get('codec_name') != 'h264' or not math.isfinite(output_duration)
+                                     or output_duration <= 0 or abs(output_duration - duration) > max(0.5, duration * 0.01)):
+                        raise CatalogError('invalid_rendition', 'The encoded video did not pass verification')
+                    # Encoding may round the last frame beyond the source limit.
+                    duration = min(120, output_duration or duration)
                 finally:
                     normalized.unlink(missing_ok=True)
             else:
@@ -413,5 +501,5 @@ def validate(path: Path, kind, extension):
                     duration_ms=duration_ms, checksum=digest.hexdigest(), byte_size=path.stat().st_size), extension
     except CatalogError:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, KeyError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+    except (UnidentifiedImageError, OSError, ValueError, KeyError, ImageCms.PyCMSError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise CatalogError('invalid_media', 'Media is corrupt, oversized or does not match its declared type') from None

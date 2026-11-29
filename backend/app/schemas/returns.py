@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Optional, Any
+from typing import Optional, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,10 +25,22 @@ class OrderReturnCreateRequest(BaseModel):
     quantity: int = Field(ge=1, description='Number of purchased units to return')
 
 
+class RefundAdjustmentRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+
+    kind: Literal['shipping', 'goodwill']
+    amount_minor: int = Field(gt=0, le=2147483647)
+    reason: str = Field(min_length=5, max_length=500)
+
+
 class OrderReturnApproveRequest(BaseModel):
     """Admin payload to approve a return request."""
 
-    refund_amount_minor: Optional[int] = Field(default=None, ge=0, description="Overridden refund amount in paisas")
+    model_config = ConfigDict(extra='forbid')
+
+    refund_amount_minor: Optional[int] = Field(default=None, ge=0, le=2147483647,
+                                                description='Merchandise refund override in paisas')
+    refund_adjustment: RefundAdjustmentRequest | None = None
     replacement_charge_minor: int = Field(default=0, ge=0, le=2147483647,
                                            description='Separate exchange charge in paisas')
 
@@ -127,3 +139,19 @@ class OrderReturnResponseSchema(BaseModel):
             refund_reference=ret.refund_reference, restocked_at=ret.restocked_at,
             created_at=ret.created_at, updated_at=ret.updated_at,
         )
+
+
+class AdminOrderReturnResponse(OrderReturnResponseSchema):
+    refund_adjustment: RefundAdjustmentRequest | None = None
+    refund_adjusted_by_id: uuid.UUID | None = None
+
+    @classmethod
+    def from_return(cls, ret: Any) -> 'AdminOrderReturnResponse':
+        response = super().from_return(ret)
+        if ret.refund_adjustment_minor is not None:
+            response.refund_adjustment = RefundAdjustmentRequest(
+                kind=ret.refund_adjustment_kind, amount_minor=ret.refund_adjustment_minor,
+                reason=ret.refund_adjustment_reason,
+            )
+            response.refund_adjusted_by_id = ret.refund_adjusted_by_id
+        return response

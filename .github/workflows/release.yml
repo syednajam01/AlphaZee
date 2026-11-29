@@ -39,6 +39,7 @@ jobs:
           done
       - name: Validate the actual images that will be published
         run: |
+          python3 ops/scan_release_images.py
           python3 ops/ci_packaging.py
           docker run -d --name release-check-web -p 8080:80 -e SITE_DOMAIN=:80 alphazee-ci-web
           npm install --prefix /tmp/browser-release --no-package-lock playwright@1.58.2

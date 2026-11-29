@@ -901,8 +901,8 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
             </button>
           ` : ''}
-          ${isBank && o.payment_review_status === 'required' ? `
-            <button class="ord-action-btn is-amber btn-resolve-payment" data-order-id="${o.id}" data-tooltip="Resolve expired bank review" aria-label="Resolve expired bank review" title="Resolve expired bank review">
+          ${isBank && o.order_status === 'confirmed' && o.payment_status === 'pending' ? `
+            <button class="ord-action-btn is-amber btn-resolve-payment" data-order-id="${o.id}" data-tooltip="Review funds before releasing stock" aria-label="Review funds before releasing stock" title="Review funds before releasing stock">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
             </button>
           ` : ''}
@@ -949,7 +949,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
             </button>
           ` : ''}
-          ${!isCancelled && !isDelivered && o.order_status !== 'dispatched' && o.order_status !== 'rto' && !(isBank && (isPaid || o.payment_review_status === 'required' || (o.payment_deadline_at && new Date(o.payment_deadline_at) <= new Date()))) ? `
+          ${!isCancelled && !isDelivered && o.order_status !== 'dispatched' && o.order_status !== 'rto' && !(isBank && (isPaid || o.order_status === 'confirmed' || o.payment_instructions_sent_at || o.payment_deadline_at || o.receipts?.length || o.payment_review_status === 'required')) ? `
             <button class="ord-action-btn is-rose btn-cancel-order" data-order-id="${o.id}" data-tooltip="Cancel order & release stock" aria-label="Cancel order & release stock" title="Cancel order & release stock">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
             </button>
@@ -1038,6 +1038,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       { id: '', label: 'All', dot: 'ord-dot-all' },
       { id: 'placed', label: 'Placed', dot: 'ord-dot-placed' },
       { id: 'confirmed', label: 'Confirmed', dot: 'ord-dot-confirmed' },
+      { id: 'hold_review', label: 'Review holds', dot: 'ord-dot-placed' },
       { id: 'dispatched', label: 'Dispatched', dot: 'ord-dot-dispatched' },
       { id: 'delivered', label: 'Delivered', dot: 'ord-dot-delivered' },
       { id: 'rto', label: 'RTO', dot: 'ord-dot-rto' },
@@ -1047,6 +1048,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       acc[o.order_status] = (acc[o.order_status] || 0) + 1;
       return acc;
     }, {});
+    statusCounts.hold_review = res.hold_review_total ?? 0;
 
     container.innerHTML = `
       <div class="ord-workspace">
@@ -1274,12 +1276,13 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
     container.querySelectorAll('.btn-resolve-payment').forEach(button => {
       button.addEventListener('click', () => {
         const orderId = button.getAttribute('data-order-id');
+        const expired = orders.find(order => order.id === orderId)?.payment_review_status === 'required';
         workflowPanel.innerHTML = `
           <form id="payment-review-form" style="margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.2);">
-            <h3>Review expired bank transfer</h3>
+            <h3>Review bank funds</h3>
             <p>Check the bank account for received or pending funds before choosing a resolution. Stock stays reserved until this review is complete.</p>
             <label><input type="checkbox" name="funds_checked" required> I checked received and pending funds</label>
-            <label>Resolution <select name="resolution" required><option value="payment_received">Payment received — verify and retain order</option><option value="release_unpaid">No payment — cancel and release stock</option></select></label>
+            <label>Resolution <select name="resolution" required>${expired ? '<option value="payment_received">Payment received — verify and retain order</option>' : ''}<option value="release_unpaid">No payment — cancel and release stock</option></select></label>
             <label>Review note <textarea name="note" required minlength="5" maxlength="500"></textarea></label>
             <button type="submit" class="btn btn-primary">Save review decision</button>
             <p class="payment-workflow-feedback" role="status"></p>
@@ -2331,7 +2334,10 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         <td style="padding: 12px 8px; text-transform: capitalize;">${escapeHtml(r.return_type)}</td>
         <td style="padding: 12px 8px;">${escapeHtml(r.reason)}</td>
         <td style="padding: 12px 8px; color: rgba(255, 255, 255, 0.6);">${escapeHtml(r.customer_notes || '—')}</td>
-        <td style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div></td>
+        <td style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div>
+          ${r.refund_adjustment ? `<div>${r.refund_adjustment.kind === 'shipping' ? 'Shipping reimbursement' : 'Goodwill'} ${escapeHtml(formatPkr(r.refund_adjustment.amount_minor))}</div>
+            <div>${escapeHtml(r.refund_adjustment.reason)}</div>` : ''}
+        </td>
         <td style="padding: 12px 8px;">
           <span class="badge ${r.status === 'completed' ? 'badge-accent' : r.status === 'approved' ? 'badge-primary' : 'badge-neutral'}" style="font-size: 0.65rem; text-transform: capitalize;">
             ${escapeHtml(r.status)}
@@ -2342,6 +2348,20 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         <td style="padding: 12px 8px; text-align: right;">
           ${r.status === 'requested' ? `
             <button class="btn btn-primary btn-approve-ret" data-ret-id="${r.id}" style="padding: 4px 8px; font-size: 0.7rem; margin-right: 4px;">Approve</button>
+            ${r.return_type === 'refund_bank_transfer' ? `<details>
+              <summary>Approve with adjustment</summary>
+              <form class="refund-adjustment-form" data-ret-id="${r.id}">
+                <label>Adjustment type <select name="kind" class="admin-input">
+                  <option value="shipping">Shipping reimbursement</option>
+                  <option value="goodwill">Goodwill</option>
+                </select></label>
+                <label>Adjustment amount (PKR) <input name="amount" class="admin-input" inputmode="decimal" required></label>
+                <label>Merchandise amount (PKR, optional) <input name="merchandise" class="admin-input" inputmode="decimal"></label>
+                <label>Reason <textarea name="reason" class="admin-input" minlength="5" maxlength="500" required></textarea></label>
+                <div role="status"></div>
+                <button type="submit" class="btn btn-primary">Approve adjusted refund</button>
+              </form>
+            </details>` : ''}
           ` : ''}
           ${['requested','approved'].includes(r.status) && !r.received_quantity ? `<button class="btn btn-secondary btn-reject-ret" data-ret-id="${r.id}">Reject / withdraw approval</button>` : ''}
           ${['approved', 'item_received', 'inspected_passed'].includes(r.status) ? `
@@ -2407,6 +2427,35 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         b.disabled = true;
         try { await approveAdminReturn(id, payload); await loadActiveTabData(); }
         catch (error) { alert(error.message || 'Failed to approve return'); b.disabled = false; }
+      });
+    });
+
+    container.querySelectorAll('.refund-adjustment-form').forEach(form => {
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const fields = new FormData(form);
+        const amount = parseCatalogPkr(fields.get('amount'));
+        const merchandise = fields.get('merchandise').trim();
+        const merchandiseAmount = merchandise ? parseCatalogPkr(merchandise) : null;
+        const reason = fields.get('reason').trim();
+        const feedback = form.querySelector('[role="status"]');
+        if (amount === null || amount <= 0 || (merchandise && merchandiseAmount === null) || reason.length < 5) {
+          feedback.textContent = 'Enter valid PKR amounts and a reason of at least five characters.';
+          return;
+        }
+        const button = form.querySelector('button');
+        button.disabled = true;
+        feedback.textContent = '';
+        try {
+          await approveAdminReturn(form.dataset.retId, {
+            refund_amount_minor: merchandiseAmount,
+            refund_adjustment: { kind: fields.get('kind'), amount_minor: amount, reason },
+          });
+          await loadActiveTabData();
+        } catch (error) {
+          feedback.textContent = error.message || 'Failed to approve adjusted refund.';
+          button.disabled = false;
+        }
       });
     });
 

@@ -9,6 +9,7 @@ from app.dependencies.auth import OwnerPrincipal, cookie_name, require_owner_ses
 from app.models.auth import OwnerCredential
 from app.models.suppliers import UserAccount
 from app.services.passwords import DUMMY_HASH, verify_password
+from app.services.client_address import client_address
 from app.services.session_store import consume_login_attempt, csrf_token, issue_session, utcnow
 
 router = APIRouter(prefix='/auth', tags=['Owner Sessions'])
@@ -31,7 +32,7 @@ def session_response(principal: OwnerPrincipal):
 
 @router.post('/login', dependencies=[Depends(require_trusted_origin)])
 def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
-    if consume_login_attempt(db, payload.username, request.client.host if request.client else 'unknown'):
+    if consume_login_attempt(db, payload.username, client_address(request)):
         raise HTTPException(429, 'Too many login attempts. Try again later.', headers={'Retry-After': '900'})
     owner = db.scalar(select(OwnerCredential).join(UserAccount, UserAccount.id == OwnerCredential.user_id)
         .where(OwnerCredential.username == payload.username, OwnerCredential.enabled.is_(True), UserAccount.is_active.is_(True))

@@ -28,6 +28,16 @@ def _utcnow() -> datetime:
 
 
 ALLOWED_RETURN_TYPES = {"refund_bank_transfer", "size_exchange", "store_credit"}
+REFUND_ADJUSTMENT_CHECK = """
+    (refund_adjustment_minor IS NULL AND refund_adjustment_kind IS NULL
+        AND refund_adjustment_reason IS NULL AND refund_adjusted_by_id IS NULL)
+    OR (return_type = 'refund_bank_transfer' AND status <> 'requested'
+        AND refund_adjustment_minor IS NOT NULL AND refund_adjustment_minor > 0
+        AND refund_adjustment_minor <= refund_amount_minor
+        AND refund_adjustment_kind IS NOT NULL AND refund_adjustment_kind IN ('shipping', 'goodwill')
+        AND refund_adjustment_reason IS NOT NULL AND length(btrim(refund_adjustment_reason)) >= 5
+        AND refund_adjusted_by_id IS NOT NULL)
+"""
 ALLOWED_RETURN_REASONS = {
     "size_too_small",
     "size_too_large",
@@ -54,6 +64,7 @@ class OrderReturn(Base):
     restocked_cost_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     __table_args__ = (
         CheckConstraint("refund_amount_minor >= 0", name="ck_order_returns_refund_nonnegative"),
+        CheckConstraint(REFUND_ADJUSTMENT_CHECK, name='ck_order_returns_refund_adjustment'),
         CheckConstraint('replacement_charge_minor >= 0', name='ck_order_returns_replacement_charge_nonnegative'),
         CheckConstraint('quantity IS NULL OR quantity > 0', name='ck_order_returns_quantity_positive'),
         CheckConstraint('received_quantity >= 0 AND (quantity IS NULL OR received_quantity <= quantity)',
@@ -133,6 +144,12 @@ class OrderReturn(Base):
         default=0,
         server_default=text("0"),
     )
+    refund_adjustment_minor: Mapped[int | None] = mapped_column(Integer)
+    refund_adjustment_kind: Mapped[str | None] = mapped_column(String(12))
+    refund_adjustment_reason: Mapped[str | None] = mapped_column(String(500))
+    refund_adjusted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey('user_accounts.id', name='fk_order_returns_refund_adjusted_by',
+                                       ondelete='RESTRICT'))
     replacement_charge_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
                                                            server_default=text('0'))
 

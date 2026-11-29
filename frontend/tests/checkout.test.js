@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { cart } from '../src/utils/cart.js';
-import { submitOrder, recoverPendingOrder, getPendingCheckoutAttempt, uploadReceipt, fetchOrderStatus, ApiError } from '../src/utils/api.js';
+import { abandonPendingOrder, submitOrder, recoverPendingOrder, getPendingCheckoutAttempt, uploadReceipt, fetchOrderStatus, ApiError } from '../src/utils/api.js';
 
 describe('Storefront Order API Client & Checkout Cart State', () => {
   let originalFetch;
@@ -28,11 +28,31 @@ describe('Storefront Order API Client & Checkout Cart State', () => {
     await assert.rejects(submitOrder(payload), /Connection lost/);
     assert.equal(getPendingCheckoutAttempt()?.payload.customer_name, 'SAMPLE Buyer');
     await assert.rejects(submitOrder({ ...payload, customer_name: 'Changed Buyer' }), /previous checkout/i);
-    const recovered = await recoverPendingOrder();
+    const recovered = await submitOrder(payload);
     assert.equal(recovered.id, 'SAMPLE-order-1');
     assert.equal(submissions.length, 2);
     assert.equal(submissions[0].key, submissions[1].key);
     assert.equal(submissions[0].body, submissions[1].body);
+    assert.equal(getPendingCheckoutAttempt(), null);
+  });
+
+  it('keeps an ambiguous checkout pending until the server acknowledges abandonment', async () => {
+    const key = `chk2_1795849762_${'a'.repeat(22)}_${'b'.repeat(24)}`;
+    let acknowledge = false;
+    global.fetch = async (url, options) => {
+      if (url.endsWith('/checkout-session')) return { ok: true, json: async () => ({ attempt_key: key }) };
+      assert.equal(options.headers['Idempotency-Key'], key);
+      if (url.endsWith('/abandon')) {
+        assert.equal(options.body, undefined);
+        if (acknowledge) return { ok: true, status: 204 };
+      }
+      throw new Error('Connection lost');
+    };
+    await assert.rejects(submitOrder({ customer_name: 'SAMPLE Buyer', items: [] }), /Connection lost/);
+    await assert.rejects(abandonPendingOrder(key), /Connection lost/);
+    assert.equal(getPendingCheckoutAttempt()?.key, key);
+    acknowledge = true;
+    assert.equal(await abandonPendingOrder(key), null);
     assert.equal(getPendingCheckoutAttempt(), null);
   });
 
@@ -63,6 +83,36 @@ describe('Storefront Order API Client & Checkout Cart State', () => {
       if (getPendingCheckoutAttempt()) await recoverPendingOrder();
       globalThis.window = oldWindow;
     }
+  });
+
+  it('recovers a committed checkout from a fresh tab using only its opaque attempt key', async () => {
+    const oldWindow = globalThis.window;
+    const shared = new Map();
+    globalThis.window = { localStorage: {
+      getItem: key => shared.get(key) || null,
+      setItem: (key, value) => shared.set(key, value),
+      removeItem: key => shared.delete(key),
+    } };
+    let confirmationKey;
+    global.fetch = async (url, options) => {
+      if (String(url).endsWith('/checkout-session')) return { ok: true, json: async () => ({ ready: true }) };
+      if (String(url).endsWith('/recover')) {
+        assert.equal(options.headers['Idempotency-Key'], confirmationKey);
+        assert.equal(options.body, undefined);
+        return { ok: true, json: async () => ({ id: 'SAMPLE-recovered' }) };
+      }
+      confirmationKey ||= options.headers['Idempotency-Key'];
+      throw new Error('Response lost');
+    };
+    try {
+      const original = await import(`../src/utils/api.js?original-tab=${Date.now()}`);
+      await assert.rejects(original.submitOrder({ customer_name: 'SAMPLE Private Name', items: [] }), /Response lost/);
+      assert(!JSON.stringify([...shared.values()]).includes('SAMPLE Private Name'));
+      const fresh = await import(`../src/utils/api.js?fresh-tab=${Date.now()}`);
+      assert.equal(fresh.getPendingCheckoutAttempt().payload, undefined);
+      assert.equal((await fresh.recoverPendingOrder()).id, 'SAMPLE-recovered');
+      assert.equal(shared.size, 0);
+    } finally { globalThis.window = oldWindow; }
   });
 
   it('submits order payload and returns created order response', async () => {

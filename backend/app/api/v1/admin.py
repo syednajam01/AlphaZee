@@ -10,7 +10,7 @@ Handles:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from pydantic import BaseModel, Field
 
@@ -20,10 +20,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.v1.orders import _order_to_response
+from app.config import settings
 from app.database import get_db
 from app.models.catalog import Variant, Product
-from app.models.inventory import InventoryBalance, SupplierVariant
-from app.models.orders import Order
+from app.models.inventory import InventoryBalance, StockReservation, SupplierVariant
+from app.models.orders import Order, OrderLine, PaymentReceipt
+from app.services.payment_evidence import payment_evidence_response
+from app.queries.stock_rules import holding_predicate
 from app.models.shipments import Shipment
 from app.models.suppliers import Supplier, UserAccount
 from app.models.vendor_portal import VendorUser
@@ -66,6 +69,7 @@ from app.schemas.returns import (
     OrderReturnReceiveRequest,
     OrderReturnInspectRequest,
     OrderReturnResponseSchema,
+    AdminOrderReturnResponse,
     RefundExecutionRequest,
     RefundExecutionResponse,
 )
@@ -127,7 +131,7 @@ class OrderAccessRecoveryRequest(BaseModel):
 def recover_order_access(order_id: uuid.UUID, payload: OrderAccessRecoveryRequest,
                          response: Response, db: Session = Depends(get_db),
                          principal: OwnerPrincipal = Depends(require_owner_session)) -> dict:
-    order = db.get(Order, order_id)
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(404, 'Order not found')
     code, _ = issue_access(db, order, issued_by_user_id=principal.owner.user_id,
@@ -136,6 +140,11 @@ def recover_order_access(order_id: uuid.UUID, payload: OrderAccessRecoveryReques
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return {'order_number': order.order_number, 'access_code': code}
+
+
+@router.get('/orders/payment-evidence/{receipt_id}')
+def download_owner_payment_evidence(receipt_id: uuid.UUID, db: Session = Depends(get_db)) -> Response:
+    return payment_evidence_response(db, PaymentReceipt.id == receipt_id)
 
 
 @router.post('/orders/{order_id}/access-revoke')
@@ -280,16 +289,31 @@ def list_admin_orders(
     db: Session = Depends(get_db),
 ) -> AdminOrderListResponse:
     base_stmt = select(Order)
+    now = datetime.now(timezone.utc)
+    has_hold = (select(StockReservation.id).join(OrderLine, OrderLine.id == StockReservation.order_line_id)
+                .where(OrderLine.order_id == Order.id, holding_predicate()).exists())
+    holds_due = (
+        Order.order_status.in_(('placed', 'confirmed')), has_hold,
+        or_(Order.placed_at <= now - timedelta(hours=settings.order_hold_review_hours),
+            Order.payment_review_status == 'required',
+            (Order.payment_status == 'pending') & (Order.payment_deadline_at <= now),
+            (Order.order_status == 'placed') & (Order.unconfirmed_hold_expires_at <= now)),
+    )
     if order_id: base_stmt = base_stmt.where(Order.id == order_id)
     if q and q.strip():
         term = '%' + q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         base_stmt = base_stmt.where(or_(Order.order_number.ilike(term, escape='\\'),
                                        Order.customer_phone.ilike(term, escape='\\')))
     if order_status:
-        base_stmt = base_stmt.where(Order.order_status == order_status.strip().lower())
+        selection = order_status.strip().lower()
+        if selection == 'hold_review':
+            base_stmt = base_stmt.where(*holds_due)
+        else:
+            base_stmt = base_stmt.where(Order.order_status == selection)
 
     count_stmt = select(func.count()).select_from(base_stmt.subquery())
     total = db.scalar(count_stmt) or 0
+    hold_review_total = db.scalar(select(func.count()).select_from(Order).where(*holds_due)) or 0
 
     stmt = (
         base_stmt.order_by(Order.placed_at.desc(), Order.id.asc())
@@ -303,6 +327,7 @@ def list_admin_orders(
         total=total,
         page=page,
         page_size=page_size,
+        hold_review_total=hold_review_total,
     )
 
 
@@ -1417,38 +1442,40 @@ def delete_admin_coupon_endpoint(
 
 @router.get(
     "/returns",
-    response_model=list[OrderReturnResponseSchema],
+    response_model=list[AdminOrderReturnResponse],
     summary="List all customer return and size exchange requests",
 )
 def list_admin_returns_endpoint(
     order_id: Optional[uuid.UUID] = Query(default=None),
     return_status: Optional[str] = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
-) -> list[OrderReturnResponseSchema]:
+) -> list[AdminOrderReturnResponse]:
     returns = list_order_returns(db, order_id=order_id, status=return_status)
     return [
-        OrderReturnResponseSchema.from_return(r)
+        AdminOrderReturnResponse.from_return(r)
         for r in returns
     ]
 
 
 @router.post(
     "/returns/{return_id}/approve",
-    response_model=OrderReturnResponseSchema,
+    response_model=AdminOrderReturnResponse,
     summary="Approve customer return request",
 )
 def approve_admin_return_endpoint(
     return_id: uuid.UUID,
     payload: Optional[OrderReturnApproveRequest] = None,
     db: Session = Depends(get_db),
-) -> OrderReturnResponseSchema:
-    refund_minor = payload.refund_amount_minor if payload else None
+    principal: OwnerPrincipal = Depends(require_owner_session),
+) -> AdminOrderReturnResponse:
+    payload = payload or OrderReturnApproveRequest()
     try:
-        ret = approve_return_request(db, return_id=return_id, refund_amount_minor=refund_minor,
-            replacement_charge_minor=payload.replacement_charge_minor if payload else 0)
+        ret = approve_return_request(db, return_id=return_id, refund_amount_minor=payload.refund_amount_minor,
+            replacement_charge_minor=payload.replacement_charge_minor, refund_adjustment=payload.refund_adjustment,
+            actor_user_id=principal.owner.user_id)
         db.commit()
         db.refresh(ret)
-        return OrderReturnResponseSchema.from_return(ret)
+        return AdminOrderReturnResponse.from_return(ret)
     except InsufficientStockError as err:
         db.rollback()
         raise HTTPException(
