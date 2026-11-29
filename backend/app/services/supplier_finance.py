@@ -9,9 +9,9 @@ from datetime import date, datetime, timezone
 from typing import Sequence
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from app.services.command_fingerprint import command_fingerprint
 
 from app.models.inventory import SupplierVariant
@@ -136,38 +136,71 @@ def update_supplier_agreement(
 
 def get_supplier_ledger_summary(db: Session, supplier_id: uuid.UUID) -> dict:
     """Calculate real-time supplier liability, payments, credits, and unallocated advances."""
-    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
+    supplier = db.get(Supplier, supplier_id)
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
-    agreement = get_or_create_supplier_agreement(db, supplier_id)
+    agreement = db.scalars(
+        select(SupplierAgreement)
+        .where(SupplierAgreement.supplier_id == supplier_id, SupplierAgreement.is_active.is_(True))
+        .order_by(SupplierAgreement.created_at.desc())
+    ).first()
 
-    rows = list(db.scalars(select(SupplierLedgerEntry).where(SupplierLedgerEntry.supplier_id == supplier_id)))
-    by_id = {row.id: row for row in rows}
-    charges_sum = credits_sum = payments_sum = refunds_sum = 0
-    for row in rows:
-        # A reversal is a new movement; retaining its original in totals preserves history.
-        kind = by_id[row.reversal_entry_id].entry_type if row.reversal_entry_id in by_id else row.entry_type
-        signed = row.amount_minor if row.direction == 'credit' else -row.amount_minor
-        if kind in {'charge', 'opening_balance', 'adjustment'}:
-            charges_sum += signed
-        elif kind == 'credit_note':
-            credits_sum -= signed
-        elif kind in {'payment', 'advance'}:
-            payments_sum -= signed
-        elif kind == 'refund_received':
-            refunds_sum += signed
-    allocated_sum = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.allocated_amount_minor), 0))
-        .join(SupplierLedgerEntry, SupplierLedgerEntry.id == SupplierPaymentAllocation.payment_entry_id)
-        .where(SupplierLedgerEntry.supplier_id == supplier_id)) or 0
+    orig = aliased(SupplierLedgerEntry)
+    effective_kind = func.coalesce(orig.entry_type, SupplierLedgerEntry.entry_type)
+    signed_amt = case(
+        (SupplierLedgerEntry.direction == "credit", SupplierLedgerEntry.amount_minor),
+        else_=-SupplierLedgerEntry.amount_minor,
+    )
+    ledger_sums = db.execute(
+        select(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (effective_kind.in_(["charge", "opening_balance", "adjustment"]), signed_amt),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((effective_kind == "credit_note", -signed_amt), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((effective_kind.in_(["payment", "advance"]), -signed_amt), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((effective_kind == "refund_received", signed_amt), else_=0)),
+                0,
+            ),
+        )
+        .select_from(SupplierLedgerEntry)
+        .outerjoin(orig, orig.id == SupplierLedgerEntry.reversal_entry_id)
+        .where(SupplierLedgerEntry.supplier_id == supplier_id)
+    ).one()
+    charges_sum = int(ledger_sums[0] or 0)
+    credits_sum = int(ledger_sums[1] or 0)
+    payments_sum = int(ledger_sums[2] or 0)
+    refunds_sum = int(ledger_sums[3] or 0)
+
+    allocated_sum = int(
+        db.scalar(
+            select(func.coalesce(func.sum(SupplierPaymentAllocation.allocated_amount_minor), 0))
+            .join(SupplierLedgerEntry, SupplierLedgerEntry.id == SupplierPaymentAllocation.payment_entry_id)
+            .where(SupplierLedgerEntry.supplier_id == supplier_id)
+        )
+        or 0
+    )
     outstanding_payable = charges_sum - credits_sum - allocated_sum
     unallocated_advances = payments_sum - allocated_sum - refunds_sum
 
     return {
         "supplier_id": supplier_id,
         "supplier_name": supplier.name,
-        "agreement_trigger": agreement.payable_trigger,
-        "payment_terms_days": agreement.payment_terms_days,
+        "agreement_trigger": agreement.payable_trigger if agreement else PayableTrigger.MANUAL.value,
+        "payment_terms_days": agreement.payment_terms_days if agreement else 0,
         "total_charges_minor": charges_sum,
         "total_credits_minor": credits_sum,
         "total_payments_minor": payments_sum,

@@ -12,8 +12,8 @@ import csv
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, and_, tuple_
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import case, func, or_, select, and_, tuple_
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.models.business_expenses import BusinessExpense
 from app.models.catalog import Product
@@ -76,50 +76,87 @@ def get_financial_summary(db: Session) -> dict:
     """All-time operational snapshot preserving legacy dashboard compatibility."""
     valid_order = Order.order_status != "cancelled"
     delivered = Order.order_status == "delivered"
-    order_value = _sum(db, select(func.sum(Order.total_minor)).where(valid_order))
-    original_sales = _sum(db, select(func.sum(Order.total_minor)).where(delivered))
-    replacement_sales = _sum(
-        db,
-        select(func.sum(Shipment.cod_amount_minor)).where(
-            Shipment.replacement_return_id.is_not(None), Shipment.status == "delivered"
+    bank_verified = and_(
+        Order.payment_method == "bank_transfer",
+        or_(
+            Order.payment_verified_at.is_not(None),
+            Order.payment_status.in_(["verified", "refunded"]),
         ),
     )
-    delivered_sales = original_sales + replacement_sales
-    bank_payments = _sum(
-        db,
-        select(func.sum(Order.total_minor)).where(
-            Order.payment_method == "bank_transfer",
-            or_(
-                Order.payment_verified_at.is_not(None),
-                Order.payment_status.in_(["verified", "refunded"]),
+    order_row = db.execute(
+        select(
+            func.coalesce(func.sum(Order.total_minor).filter(valid_order), 0),
+            func.coalesce(func.sum(Order.total_minor).filter(delivered), 0),
+            func.coalesce(func.sum(Order.total_minor).filter(bank_verified), 0),
+            func.coalesce(func.sum(Order.subtotal_minor).filter(delivered), 0),
+            func.coalesce(func.sum(Order.shipping_fee_minor).filter(delivered), 0),
+            func.count(Order.id).filter(valid_order),
+        )
+    ).one()
+    order_value = int(order_row[0] or 0)
+    original_sales = int(order_row[1] or 0)
+    bank_payments = int(order_row[2] or 0)
+    subtotal_revenue_minor = int(order_row[3] or 0)
+    shipping_revenue_minor = int(order_row[4] or 0)
+    total_orders_count = int(order_row[5] or 0)
+
+    ship_delivered = or_(Shipment.delivered_at.is_not(None), Shipment.status == "delivered")
+    ship_row = db.execute(
+        select(
+            func.coalesce(
+                func.sum(Shipment.cod_amount_minor).filter(
+                    Shipment.replacement_return_id.is_not(None), Shipment.status == "delivered"
+                ),
+                0,
             ),
-        ),
-    )
-    cod_collected = _sum(
-        db,
-        select(func.sum(Shipment.cod_amount_minor)).where(
-            Shipment.cod_amount_minor > 0,
-            or_(Shipment.delivered_at.is_not(None), Shipment.status == "delivered"),
-        ),
-    )
-    courier_cash = _sum(
-        db,
-        select(func.sum(CourierSettlementEntry.amount_minor)).where(
-            CourierSettlementEntry.entry_type == "receipt"
-        ),
-    )
-    courier_deductions = _sum(
-        db,
-        select(func.sum(CourierSettlementEntry.amount_minor)).where(
-            CourierSettlementEntry.entry_type != "receipt"
-        ),
-    )
-    other_deductions = _sum(
-        db,
-        select(func.sum(CourierSettlementEntry.amount_minor)).where(
-            CourierSettlementEntry.entry_type == "other_deduction"
-        ),
-    )
+            func.coalesce(
+                func.sum(Shipment.cod_amount_minor).filter(
+                    Shipment.cod_amount_minor > 0, ship_delivered
+                ),
+                0,
+            ),
+            func.coalesce(func.sum(Shipment.shipping_cost_minor), 0),
+            func.coalesce(func.sum(Shipment.rto_courier_cost_minor), 0),
+            func.count(Shipment.id),
+            func.count(Shipment.id).filter(Shipment.status.in_(["rto_initiated", "rto_delivered"])),
+            func.count(Shipment.id).filter(Shipment.status == "delivered"),
+        )
+    ).one()
+    replacement_sales = int(ship_row[0] or 0)
+    delivered_sales = original_sales + replacement_sales
+    cod_collected = int(ship_row[1] or 0)
+    outbound_cost = int(ship_row[2] or 0)
+    rto_cost = int(ship_row[3] or 0)
+    courier_expenses = outbound_cost + rto_cost
+    total_shipments = int(ship_row[4] or 0)
+    rto_shipments = int(ship_row[5] or 0)
+    delivered_shipments = int(ship_row[6] or 0)
+
+    cs_row = db.execute(
+        select(
+            func.coalesce(
+                func.sum(CourierSettlementEntry.amount_minor).filter(
+                    CourierSettlementEntry.entry_type == "receipt"
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(CourierSettlementEntry.amount_minor).filter(
+                    CourierSettlementEntry.entry_type != "receipt"
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(CourierSettlementEntry.amount_minor).filter(
+                    CourierSettlementEntry.entry_type == "other_deduction"
+                ),
+                0,
+            ),
+        )
+    ).one()
+    courier_cash = int(cs_row[0] or 0)
+    courier_deductions = int(cs_row[1] or 0)
+    other_deductions = int(cs_row[2] or 0)
     cod_outstanding = max(0, cod_collected - courier_cash - courier_deductions)
 
     sales_reversals = _sum(
@@ -157,21 +194,8 @@ def get_financial_summary(db: Session) -> dict:
         ),
     )
     cogs = original_cogs - return_cogs_reversal + replacement_cogs + rto_writeoff_cost(db)
-    outbound_cost = _sum(db, select(func.sum(Shipment.shipping_cost_minor)))
-    rto_cost = _sum(db, select(func.sum(Shipment.rto_courier_cost_minor)))
-    courier_expenses = outbound_cost + rto_cost
     net_sales = delivered_sales - sales_reversals
     contribution = net_sales - cogs - courier_expenses - other_deductions
-    total_shipments = _sum(db, select(func.count(Shipment.id)))
-    rto_shipments = _sum(
-        db,
-        select(func.count(Shipment.id)).where(
-            Shipment.status.in_(["rto_initiated", "rto_delivered"])
-        ),
-    )
-    delivered_shipments = _sum(
-        db, select(func.count(Shipment.id)).where(Shipment.status == "delivered")
-    )
     return {
         "order_value_minor": order_value,
         "delivered_sales_minor": delivered_sales,
@@ -188,20 +212,14 @@ def get_financial_summary(db: Session) -> dict:
         "gross_revenue_minor": delivered_sales,
         "net_revenue_minor": net_sales,
         "refund_total_minor": sales_reversals,
-        "subtotal_revenue_minor": _sum(
-            db, select(func.sum(Order.subtotal_minor)).where(delivered)
-        ),
-        "shipping_revenue_minor": _sum(
-            db, select(func.sum(Order.shipping_fee_minor)).where(delivered)
-        ),
+        "subtotal_revenue_minor": subtotal_revenue_minor,
+        "shipping_revenue_minor": shipping_revenue_minor,
         "cogs_minor": cogs,
         "outbound_courier_cost_minor": outbound_cost,
         "rto_courier_cost_minor": rto_cost,
         "total_courier_expenses_minor": courier_expenses,
         "gross_profit_minor": contribution,
-        "total_orders_count": _sum(
-            db, select(func.count(Order.id)).where(valid_order)
-        ),
+        "total_orders_count": total_orders_count,
         "total_shipments_count": total_shipments,
         "delivered_shipments_count": delivered_shipments,
         "rto_shipments_count": rto_shipments,
@@ -470,16 +488,33 @@ def get_period_financial_report(
             and_(*courier_receipt_filter)
         ),
     )
-    period_ledger_query = select(SupplierLedgerEntry)
+    orig_ledger = aliased(SupplierLedgerEntry)
+    eff_kind = func.coalesce(orig_ledger.entry_type, SupplierLedgerEntry.entry_type)
+    signed_amt = case(
+        (SupplierLedgerEntry.direction == "credit", SupplierLedgerEntry.amount_minor),
+        else_=-SupplierLedgerEntry.amount_minor,
+    )
+    period_ledger_filters = []
     if start_date:
-        period_ledger_query = period_ledger_query.where(SupplierLedgerEntry.effective_date >= start_date)
+        period_ledger_filters.append(SupplierLedgerEntry.effective_date >= start_date)
     if end_date:
-        period_ledger_query = period_ledger_query.where(SupplierLedgerEntry.effective_date <= end_date)
-    ledger_cash = []
-    for entry in db.scalars(period_ledger_query):
-        original = db.get(SupplierLedgerEntry, entry.reversal_entry_id) if entry.reversal_entry_id else entry
-        ledger_cash.append((original.entry_type, entry.amount_minor if entry.direction == 'credit' else -entry.amount_minor))
-    supplier_refund_cash = sum(amount for kind, amount in ledger_cash if kind == 'refund_received')
+        period_ledger_filters.append(SupplierLedgerEntry.effective_date <= end_date)
+    period_ledger_sums = db.execute(
+        select(
+            func.coalesce(
+                func.sum(case((eff_kind == "refund_received", signed_amt), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((eff_kind.in_(["payment", "advance"]), signed_amt), else_=0)),
+                0,
+            ),
+        )
+        .select_from(SupplierLedgerEntry)
+        .outerjoin(orig_ledger, orig_ledger.id == SupplierLedgerEntry.reversal_entry_id)
+        .where(*period_ledger_filters)
+    ).one()
+    supplier_refund_cash = int(period_ledger_sums[0] or 0)
     total_cash_inflow_minor = bank_customer_receipts_minor + courier_cod_remitted_minor + supplier_refund_cash
 
     # Outflow
@@ -497,7 +532,7 @@ def get_period_financial_report(
         else select(func.sum(RefundExecution.amount_minor)),
     )
 
-    supplier_payments_paid_minor = -sum(amount for kind, amount in ledger_cash if kind in {'payment', 'advance'})
+    supplier_payments_paid_minor = -int(period_ledger_sums[1] or 0)
 
     # Paid business expenses via bank/cash (not courier deductions)
     paid_exp_filter = [
@@ -557,9 +592,34 @@ def get_period_financial_report(
     )
 
     # Outstanding balances are current, not falsely presented as period-closing balances.
-    from app.services.supplier_finance import get_supplier_ledger_summary
-    supplier_liabilities_outstanding_minor = sum(get_supplier_ledger_summary(db, supplier_id)['outstanding_payable_minor']
-        for supplier_id in db.scalars(select(SupplierLedgerEntry.supplier_id).distinct()))
+    # Aggregate across all suppliers in two read-only SQL passes (no FOR UPDATE row locks on GET).
+    bal_sums = db.execute(
+        select(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (eff_kind.in_(["charge", "opening_balance", "adjustment"]), signed_amt),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((eff_kind == "credit_note", -signed_amt), else_=0)),
+                0,
+            ),
+        )
+        .select_from(SupplierLedgerEntry)
+        .outerjoin(orig_ledger, orig_ledger.id == SupplierLedgerEntry.reversal_entry_id)
+    ).one()
+    total_allocated_minor = _sum(
+        db,
+        select(func.sum(SupplierPaymentAllocation.allocated_amount_minor)).join(
+            SupplierLedgerEntry,
+            SupplierLedgerEntry.id == SupplierPaymentAllocation.payment_entry_id,
+        ),
+    )
+    supplier_liabilities_outstanding_minor = int(bal_sums[0] or 0) - int(bal_sums[1] or 0) - total_allocated_minor
 
     # Refund liabilities outstanding
     total_refund_liabilities = _sum(
@@ -792,8 +852,9 @@ def _order_economics_rows(db: Session, orders, *, include_lines: bool = True):
 
         # Completed returns reverse their actual cost and customer sales once.
         from app.services.stock_ownership import returned_cost
+        lines_by_id = {line.id: line for line in ord_obj.lines}
         returned_cogs = sum(ret.restocked_cost_minor if ret.restocked_cost_minor is not None
-            else returned_cost(db.get(OrderLine, ret.order_line_id), ret.sellable_quantity)
+            else returned_cost(lines_by_id.get(ret.order_line_id), ret.sellable_quantity)
             for ret in returns if ret.status == 'completed')
         refunded_sales = sum(ret.refund_amount_minor for ret in returns
             if ret.status == 'completed' and ret.return_type == 'refund_bank_transfer')
@@ -807,7 +868,7 @@ def _order_economics_rows(db: Session, orders, *, include_lines: bool = True):
                 if parcel.replacement_return_id in delivered_replacement_ids)
             estimated_contrib = ord_obj.total_minor + replacement_sales - refunded_sales - consumed_cost + returned_cogs - total_logistics - attributed_overhead
         elif ord_obj.order_status in {'rto', 'cancelled', 'rto_initiated', 'rto_delivered'}:
-            written_off = sum(returned_cost(db.get(OrderLine, allocation.reservation.order_line_id),
+            written_off = sum(returned_cost(lines_by_id.get(allocation.reservation.order_line_id),
                 allocation.damaged_quantity, allocation.sellable_quantity)
                 for parcel in parcels for allocation in parcel.allocations)
             estimated_contrib = -total_logistics - attributed_overhead - written_off

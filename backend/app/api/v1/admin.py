@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.v1.orders import _order_to_response
 from app.config import settings
@@ -25,13 +25,18 @@ from app.database import get_db
 from app.models.catalog import Variant, Product
 from app.models.inventory import InventoryBalance, StockReservation, SupplierVariant
 from app.models.orders import Order, OrderLine, PaymentReceipt
+from app.models.returns import OrderReturn
 from app.services.payment_evidence import payment_evidence_response
 from app.queries.stock_rules import holding_predicate
-from app.models.shipments import Shipment
+from app.models.shipments import Shipment, ShipmentAllocation
 from app.models.suppliers import Supplier, UserAccount
 from app.models.vendor_portal import VendorUser
 from app.queries.inventory import StaleInventoryError, adjust_inventory
-from app.queries.reservations import InsufficientStockError, get_inventory_summary as get_stock_summary
+from app.queries.reservations import (
+    InsufficientStockError,
+    get_inventory_metrics_bulk,
+    get_inventory_summary as get_stock_summary,
+)
 from app.schemas.admin import (
     AdminOrderListResponse,
     AdminOverviewMetricsResponse,
@@ -166,16 +171,16 @@ def get_inventory_summary_endpoint(db: Session = Depends(get_db)) -> InventorySu
         select(SupplierVariant)
         .where(SupplierVariant.active.is_(True))
         .options(
-            joinedload(SupplierVariant.variant),
+            joinedload(SupplierVariant.variant).joinedload(Variant.product),
             joinedload(SupplierVariant.supplier),
         )
     )
     supplier_variants = db.scalars(stmt).unique().all()
+    metrics = get_inventory_metrics_bulk(db, supplier_variants)
 
     items = []
     for sv in supplier_variants:
-        summary = get_stock_summary(db, sv.id)
-        balance = db.get(InventoryBalance, sv.id)
+        summary = metrics[sv.id]
         variant = sv.variant
         product = variant.product if variant else None
 
@@ -192,7 +197,7 @@ def get_inventory_summary_endpoint(db: Session = Depends(get_db)) -> InventorySu
                 physical_on_hand=summary.physical,
                 held_reservations=summary.held,
                 available_to_sell=summary.available,
-                version=balance.version if balance else 1,
+                version=summary.version,
             )
         )
 
@@ -316,7 +321,15 @@ def list_admin_orders(
     hold_review_total = db.scalar(select(func.count()).select_from(Order).where(*holds_due)) or 0
 
     stmt = (
-        base_stmt.order_by(Order.placed_at.desc(), Order.id.asc())
+        base_stmt.options(
+            selectinload(Order.lines),
+            selectinload(Order.receipts),
+            selectinload(Order.shipments)
+            .selectinload(Shipment.allocations)
+            .selectinload(ShipmentAllocation.reservation),
+            selectinload(Order.returns).selectinload(OrderReturn.refund_executions),
+        )
+        .order_by(Order.placed_at.desc(), Order.id.asc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -656,21 +669,26 @@ def get_admin_overview(db: Session = Depends(get_db)) -> AdminOverviewMetricsRes
     financial = get_financial_summary(db)
     gross_rev_minor = financial['delivered_sales_minor']
 
-    # 2. Orders breakdown
-    total_orders = db.scalar(select(func.count(Order.id))) or 0
-    pending_orders = db.scalar(select(func.count(Order.id)).where(Order.order_status == "placed")) or 0
-    confirmed_orders = db.scalar(select(func.count(Order.id)).where(Order.order_status == "confirmed")) or 0
-    delivered_orders = db.scalar(select(func.count(Order.id)).where(Order.order_status == "delivered")) or 0
+    # 2. Orders breakdown (single aggregate scan)
+    order_counts = db.execute(
+        select(
+            func.count(Order.id),
+            func.count(Order.id).filter(Order.order_status == "placed"),
+            func.count(Order.id).filter(Order.order_status == "confirmed"),
+            func.count(Order.id).filter(Order.order_status == "delivered"),
+        )
+    ).one()
+    total_orders = int(order_counts[0] or 0)
+    pending_orders = int(order_counts[1] or 0)
+    confirmed_orders = int(order_counts[2] or 0)
+    delivered_orders = int(order_counts[3] or 0)
 
     # 3. Catalog inventory summary & low stock (< 3 units available)
     sv_stmt = select(SupplierVariant).where(SupplierVariant.active.is_(True))
     active_svs = db.scalars(sv_stmt).all()
     total_skus = len(active_svs)
-    low_stock_count = 0
-    for sv in active_svs:
-        sumry = get_stock_summary(db, sv.id)
-        if sumry.available <= 2:
-            low_stock_count += 1
+    metrics = get_inventory_metrics_bulk(db, active_svs)
+    low_stock_count = sum(1 for m in metrics.values() if m.available <= 2)
 
     formatted_rev = (
         f"PKR {gross_rev_minor // 100:,}"

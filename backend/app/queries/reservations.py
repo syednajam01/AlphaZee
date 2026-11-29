@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.inventory import (
@@ -56,6 +56,75 @@ class InventorySummary:
     @property
     def display_line(self) -> str:
         return f"Physical {self.physical} | Held {self.held} | Available {self.available}"
+
+
+@dataclass(frozen=True)
+class InventoryMetricSnapshot:
+    """Compact inventory counters without per-row reservation list expansion."""
+
+    physical: int
+    held: int
+    available: int
+    version: int
+
+
+def get_inventory_metrics_bulk(
+    db: Session, mappings: Sequence[SupplierVariant]
+) -> dict[uuid.UUID, InventoryMetricSnapshot]:
+    """Batch-compute physical/held/available/version for many supplier mappings in 3 queries."""
+    if not mappings:
+        return {}
+    sv_ids = [sv.id for sv in mappings]
+    variant_ids = list({sv.variant_id for sv in mappings})
+    balances = {
+        bal.supplier_variant_id: bal
+        for bal in db.scalars(
+            select(InventoryBalance).where(InventoryBalance.supplier_variant_id.in_(sv_ids))
+        )
+    }
+    held_map = {
+        sv_id: int(qty or 0)
+        for sv_id, qty in db.execute(
+            select(
+                StockReservation.supplier_variant_id,
+                func.coalesce(func.sum(StockReservation.quantity), 0),
+            )
+            .where(
+                StockReservation.supplier_variant_id.in_(sv_ids),
+                holding_predicate(),
+            )
+            .group_by(StockReservation.supplier_variant_id)
+        ).all()
+    }
+    from app.models.vendor_portal import VendorStockShortage
+
+    open_shortages = set(
+        db.execute(
+            select(VendorStockShortage.vendor_id, VendorStockShortage.variant_id).where(
+                VendorStockShortage.status == "open",
+                VendorStockShortage.variant_id.in_(variant_ids),
+            )
+        ).all()
+    )
+
+    metrics: dict[uuid.UUID, InventoryMetricSnapshot] = {}
+    for sv in mappings:
+        balance = balances.get(sv.id)
+        physical = balance.on_hand if balance is not None else 0
+        held = held_map.get(sv.id, 0)
+        shortage = (sv.supplier_id, sv.variant_id) in open_shortages
+        available = (
+            0
+            if shortage or (balance and balance.ownership_review_required)
+            else max(0, physical - held)
+        )
+        metrics[sv.id] = InventoryMetricSnapshot(
+            physical=physical,
+            held=held,
+            available=available,
+            version=balance.version if balance is not None else 1,
+        )
+    return metrics
 
 
 def get_inventory_summary(

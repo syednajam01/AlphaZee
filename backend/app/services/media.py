@@ -41,9 +41,12 @@ def public_asset(asset):
     return res
 
 
-def owner_asset(asset, db=None):
+def owner_asset(asset, db=None, *, usage_data=None):
     result = public_asset(asset) | {field: getattr(asset, field) for field in ('original_name', 'checksum', 'state', 'edit_version', 'created_at')}
-    if db is not None: result['usage'] = usage(db, asset.id)
+    if usage_data is not None:
+        result['usage'] = usage_data
+    elif db is not None:
+        result['usage'] = usage(db, asset.id)
     return result
 
 
@@ -182,15 +185,53 @@ def ingest(db, upload, owner=None, *, authorize_publication=None, job=None):
             source.unlink(missing_ok=True)
 
 
-def usage(db, identifier):
-    return {
-        'products': [{'product_id': p, 'product_title': title or 'Untitled draft', 'role': r, 'variant_id': v} for p, title, r, v in db.execute(
-            select(ProductMedia.product_id, Product.title, ProductMedia.role, ProductMedia.variant_id).join(Product).where(ProductMedia.asset_id == identifier))],
-        'collections': list(db.scalars(select(Collection.id).where(Collection.image_media_id == identifier))),
-        'posters_for': list(db.scalars(select(MediaAsset.id).where(MediaAsset.poster_id == identifier, MediaAsset.state == 'ready'))),
-        'hero_slides': list(db.scalars(select(HeroSlide.id).where(
-            (HeroSlide.video_asset_id == identifier) | (HeroSlide.poster_asset_id == identifier) | (HeroSlide.image_asset_id == identifier)))),
+def usages_bulk(db, asset_ids):
+    """Fetch usage references for many media assets in 4 constant queries."""
+    ids = list(dict.fromkeys(asset_ids))
+    result = {
+        asset_id: {'products': [], 'collections': [], 'posters_for': [], 'hero_slides': []}
+        for asset_id in ids
     }
+    if not ids:
+        return result
+
+    for asset_id, p_id, title, role, v_id in db.execute(
+        select(ProductMedia.asset_id, ProductMedia.product_id, Product.title, ProductMedia.role, ProductMedia.variant_id)
+        .join(Product)
+        .where(ProductMedia.asset_id.in_(ids))
+    ):
+        result[asset_id]['products'].append(
+            {'product_id': p_id, 'product_title': title or 'Untitled draft', 'role': role, 'variant_id': v_id}
+        )
+
+    for col_id, media_id in db.execute(
+        select(Collection.id, Collection.image_media_id).where(Collection.image_media_id.in_(ids))
+    ):
+        result[media_id]['collections'].append(col_id)
+
+    for vid_id, poster_id in db.execute(
+        select(MediaAsset.id, MediaAsset.poster_id).where(
+            MediaAsset.poster_id.in_(ids), MediaAsset.state == 'ready'
+        )
+    ):
+        result[poster_id]['posters_for'].append(vid_id)
+
+    id_set = set(ids)
+    for slide_id, v_id, p_id, i_id in db.execute(
+        select(HeroSlide.id, HeroSlide.video_asset_id, HeroSlide.poster_asset_id, HeroSlide.image_asset_id).where(
+            (HeroSlide.video_asset_id.in_(ids))
+            | (HeroSlide.poster_asset_id.in_(ids))
+            | (HeroSlide.image_asset_id.in_(ids))
+        )
+    ):
+        for ref_id in {v_id, p_id, i_id} & id_set:
+            result[ref_id]['hero_slides'].append(slide_id)
+
+    return result
+
+
+def usage(db, identifier):
+    return usages_bulk(db, [identifier])[identifier]
 
 
 def sync_product_roles(product):

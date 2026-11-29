@@ -163,8 +163,9 @@ def library(
     if kind and kind in ('image', 'video'):
         statement = statement.where(MediaAsset.kind == kind)
     total = db.scalar(select(func.count()).select_from(statement.subquery()))
-    rows = db.scalars(statement.order_by(MediaAsset.created_at.desc(), MediaAsset.id).offset((page-1)*page_size).limit(page_size))
-    return {'assets': [service.owner_asset(a, db) for a in rows], 'total': total, 'page': page, 'page_size': page_size}
+    rows = list(db.scalars(statement.order_by(MediaAsset.created_at.desc(), MediaAsset.id).offset((page-1)*page_size).limit(page_size)))
+    usages = service.usages_bulk(db, [a.id for a in rows])
+    return {'assets': [service.owner_asset(a, usage_data=usages[a.id]) for a in rows], 'total': total, 'page': page, 'page_size': page_size}
 
 
 @router.get('/hero/slides')

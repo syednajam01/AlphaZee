@@ -4,10 +4,11 @@ import re
 from typing import List, Optional, Tuple
 import uuid
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.catalog import Product, Variant
+from app.models.media import MediaAsset, ProductMedia
 from app.models.inventory import InventoryBalance, StockEvent, StockReservation, SupplierVariant
 from app.models.suppliers import Supplier, SupplierMembership, UserAccount
 from app.models.vendor_portal import VendorStockShortage, VendorUser
@@ -16,7 +17,7 @@ from app.queries.stock_rules import holding_predicate
 from app.services.passwords import hash_password
 from app.services.vendor_session_store import revoke_vendor_user_sessions
 from app.services.stock_ownership import owned_physical
-from app.models.owned_stock import OwnedStockAllocation
+from app.models.owned_stock import OwnedStockAllocation, OwnedStockLot
 
 
 def vendor_counts(db, mapping_id, balance):
@@ -215,32 +216,102 @@ def get_vendor_stock_list(
     query = base_query.order_by(Product.title.asc(), Variant.sku.asc()).offset(offset).limit(limit)
     rows = db.execute(query).all()
 
+    if not rows:
+        return [], total_count
+
+    sv_ids = [sv.id for _, _, sv, _ in rows]
+    prod_ids = list({prod.id for _, prod, _, _ in rows})
+    var_ids = [var.id for var, _, _, _ in rows]
+
+    remaining_map = dict(
+        db.execute(
+            select(
+                OwnedStockLot.supplier_variant_id,
+                func.coalesce(func.sum(OwnedStockLot.remaining_quantity), 0),
+            )
+            .where(OwnedStockLot.supplier_variant_id.in_(sv_ids))
+            .group_by(OwnedStockLot.supplier_variant_id)
+        ).all()
+    )
+    held_map = dict(
+        db.execute(
+            select(
+                StockReservation.supplier_variant_id,
+                func.coalesce(func.sum(StockReservation.quantity), 0),
+            )
+            .where(
+                StockReservation.supplier_variant_id.in_(sv_ids),
+                holding_predicate(),
+            )
+            .group_by(StockReservation.supplier_variant_id)
+        ).all()
+    )
+    alloc_rows = db.execute(
+        select(
+            StockReservation.supplier_variant_id,
+            func.coalesce(
+                func.sum(
+                    case(
+                        (StockReservation.stage.in_(["held", "confirmed"]), OwnedStockAllocation.quantity),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(func.sum(OwnedStockAllocation.quantity), 0),
+        )
+        .join(StockReservation, StockReservation.id == OwnedStockAllocation.reservation_id)
+        .where(
+            StockReservation.supplier_variant_id.in_(sv_ids),
+            holding_predicate(),
+        )
+        .group_by(StockReservation.supplier_variant_id)
+    ).all()
+    owned_held_hc_map = {sv_id: int(hc or 0) for sv_id, hc, _ in alloc_rows}
+    owned_held_map = {sv_id: int(all_h or 0) for sv_id, _, all_h in alloc_rows}
+
+    shortage_vids = set(
+        db.scalars(
+            select(VendorStockShortage.variant_id).where(
+                VendorStockShortage.vendor_id == vendor_id,
+                VendorStockShortage.variant_id.in_(var_ids),
+                VendorStockShortage.status == "open",
+            )
+        )
+    )
+    thumb_map = dict(
+        db.execute(
+            select(ProductMedia.product_id, ProductMedia.asset_id)
+            .join(MediaAsset, MediaAsset.id == ProductMedia.asset_id)
+            .where(
+                ProductMedia.product_id.in_(prod_ids),
+                ProductMedia.role == "primary",
+                MediaAsset.state == "ready",
+            )
+        ).all()
+    )
+
     items = []
     for var, prod, sv, balance in rows:
-        on_hand = balance.on_hand if balance else 0
         version = balance.version if balance else 0
         last_updated = balance.last_counted_at if balance else None
 
-        # Calculate held reservations
-        held_stmt = (
-            select(func.coalesce(func.sum(StockReservation.quantity), 0))
-            .where(
-                StockReservation.supplier_variant_id == sv.id,
-                holding_predicate(),
-            )
+        owned = int(remaining_map.get(sv.id, 0) or 0) + owned_held_hc_map.get(sv.id, 0)
+        on_hand = (balance.on_hand if balance else 0) - owned
+        held = int(held_map.get(sv.id, 0) or 0) - owned_held_map.get(sv.id, 0)
+        available = (
+            0
+            if var.id in shortage_vids or (balance and balance.ownership_review_required)
+            else max(0, on_hand - held)
         )
-        held = int(db.scalar(held_stmt) or 0)
-        on_hand, held, _ = vendor_counts(db, sv.id, balance)
-        from app.services.stock_safety import has_open_shortage
-        available = 0 if has_open_shortage(db, sv.id) or (balance and balance.ownership_review_required) else max(0, on_hand - held)
+        thumb_asset_id = thumb_map.get(prod.id)
 
         items.append({
             "variant_id": var.id,
             "product_id": prod.id,
             "product_title": prod.title,
             "product_slug": prod.slug,
-            "thumbnail_url": next((f'/api/v1/media/{link.asset_id}/content' for link in prod.media_links
-                if link.role == 'primary' and link.asset.state == 'ready'), None),
+            "thumbnail_url": f"/api/v1/media/{thumb_asset_id}/content" if thumb_asset_id else None,
             "variant_sku": var.sku,
             "size": var.size,
             "color": var.color,
