@@ -12,16 +12,20 @@ from app.runtime_database_role import runtime_role_is_restricted
 # ── Engine ────────────────────────────────────────────────────────────────────
 # pool_pre_ping=True revalidates connections before use, avoiding stale
 # connection errors after a database restart or idle timeout.
-def new_db_engine(*, pool_size: int, max_overflow: int):
+def new_db_engine(*, pool_size: int, max_overflow: int, database_url: str | None = None):
     database_engine = create_engine(
-        settings.database_url,
+        database_url or settings.database_url,
         pool_size=pool_size,
         max_overflow=max_overflow,
         pool_timeout=settings.database_pool_timeout_seconds,
+        pool_recycle=1800,
         connect_args={
             'connect_timeout': settings.database_pool_timeout_seconds,
-            'options': (f'-c lock_timeout={settings.database_lock_timeout_ms} '
-                        f'-c statement_timeout={settings.database_statement_timeout_ms}'),
+            'options': (
+                f'-c lock_timeout={settings.database_lock_timeout_ms} '
+                f'-c statement_timeout={settings.database_statement_timeout_ms} '
+                f'-c idle_in_transaction_session_timeout={settings.database_idle_in_transaction_timeout_ms}'
+            ),
         },
         pool_pre_ping=True,
         echo=settings.debug,       # logs SQL in development; silent in production
