@@ -53,7 +53,8 @@ def require_owner_session(request: Request, token: str = Depends(require_session
         supplied = request.headers.get('x-csrf-token', '')
         if not secrets.compare_digest(supplied, csrf_token(token)):
             raise HTTPException(403, 'Invalid or missing CSRF token')
-        statement = statement.with_for_update(of=OwnerSession)
+        # Shared lock blocks concurrent logout/revocation without serializing parallel owner tabs.
+        statement = statement.with_for_update(read=True, of=OwnerSession)
     row = db.execute(statement).first()
     if row is not None and settings.is_production:
         user = db.get(UserAccount, row[1].user_id)

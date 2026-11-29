@@ -3,7 +3,11 @@ import hashlib
 import hmac
 import secrets
 
+import anyio
+from starlette.concurrency import run_in_threadpool
+
 ITERATIONS = 600_000
+_AUTH_HASH_LIMITER = anyio.CapacityLimiter(3)
 
 
 def hash_password(password: str, *, allow_short_local: bool = False) -> str:
@@ -36,3 +40,9 @@ def verify_password(password: str, encoded: str) -> bool:
 
 # Unknown usernames incur the same password work without a real credential.
 DUMMY_HASH = f'pbkdf2_sha256${ITERATIONS}$' + '00' * 32 + '$' + '00' * 32
+
+
+async def verify_password_bounded(password: str, encoded: str) -> bool:
+    """Offload CPU-heavy PBKDF2 verification to the threadpool under a concurrency cap."""
+    async with _AUTH_HASH_LIMITER:
+        return await run_in_threadpool(verify_password, password, encoded)

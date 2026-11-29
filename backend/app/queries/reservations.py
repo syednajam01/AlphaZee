@@ -215,30 +215,23 @@ def create_stock_reservation(
         .execution_options(populate_existing=True)
     )
     balance = db.scalars(stmt).one_or_none()
-    physical = balance.on_hand if balance is not None else 0
     from app.services.stock_safety import has_open_shortage
-    if has_open_shortage(db, supplier_variant_id):
-        raise InsufficientStockError('This stock source has an unresolved physical shortage. Owner review is required.')
-    if balance and balance.ownership_review_required:
-        raise InsufficientStockError('Review historical returned-stock ownership before accepting new orders.')
 
-    # 3. Sum open reservations under lock
     held_stmt = (
-        select(StockReservation.quantity)
+        select(func.coalesce(func.sum(StockReservation.quantity), 0))
         .where(
             StockReservation.supplier_variant_id == supplier_variant_id,
             holding_predicate(),
         )
     )
-    held = sum(db.scalars(held_stmt).all())
-    available = max(0, physical - held)
-
-    if available < quantity:
-        raise InsufficientStockError(
-            f"Insufficient stock for supplier variant {supplier_variant_id}. "
-            f"Requested: {quantity}, Available: {available} "
-            f"(Physical: {physical}, Held: {held})"
-        )
+    held = int(db.scalar(held_stmt) or 0)
+    _check_balance_available(
+        supplier_variant_id=supplier_variant_id,
+        balance=balance,
+        has_shortage=has_open_shortage(db, supplier_variant_id),
+        held=held,
+        quantity=quantity,
+    )
 
     reservation = StockReservation(
         supplier_variant_id=supplier_variant_id,
@@ -255,6 +248,188 @@ def create_stock_reservation(
         allocate_acquisition(db, reservation)
 
     return reservation
+
+
+def _check_balance_available(
+    *,
+    supplier_variant_id: uuid.UUID,
+    balance: InventoryBalance | None,
+    has_shortage: bool,
+    held: int,
+    quantity: int,
+) -> None:
+    physical = balance.on_hand if balance is not None else 0
+    if has_shortage:
+        raise InsufficientStockError(
+            "This stock source has an unresolved physical shortage. Owner review is required."
+        )
+    if balance and balance.ownership_review_required:
+        raise InsufficientStockError(
+            "Review historical returned-stock ownership before accepting new orders."
+        )
+    available = max(0, physical - held)
+    if available < quantity:
+        raise InsufficientStockError(
+            f"Insufficient stock for supplier variant {supplier_variant_id}. "
+            f"Requested: {quantity}, Available: {available} "
+            f"(Physical: {physical}, Held: {held})"
+        )
+
+
+def validate_and_lock_batch_stock(
+    db: Session,
+    mappings: Sequence[SupplierVariant],
+    quantities_by_sv: dict[uuid.UUID, int],
+) -> dict[uuid.UUID, InventoryBalance]:
+    """Acquire sorted FOR UPDATE balance locks and verify batch stock availability once."""
+    if not mappings:
+        return {}
+    sorted_sv_ids = sorted({sv.id for sv in mappings})
+    balances = {
+        bal.supplier_variant_id: bal
+        for bal in db.scalars(
+            select(InventoryBalance)
+            .where(InventoryBalance.supplier_variant_id.in_(sorted_sv_ids))
+            .order_by(InventoryBalance.supplier_variant_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    for sv_id in sorted_sv_ids:
+        if sv_id not in balances:
+            raise InsufficientStockError(f"No physical stock for supplier variant {sv_id}.")
+
+    from app.models.vendor_portal import VendorStockShortage
+
+    variant_ids = list({sv.variant_id for sv in mappings})
+    open_shortages = set(
+        db.execute(
+            select(VendorStockShortage.vendor_id, VendorStockShortage.variant_id).where(
+                VendorStockShortage.status == "open",
+                VendorStockShortage.variant_id.in_(variant_ids),
+            )
+        ).all()
+    )
+    held_map = {
+        sv_id: int(qty or 0)
+        for sv_id, qty in db.execute(
+            select(
+                StockReservation.supplier_variant_id,
+                func.coalesce(func.sum(StockReservation.quantity), 0),
+            )
+            .where(
+                StockReservation.supplier_variant_id.in_(sorted_sv_ids),
+                holding_predicate(),
+            )
+            .group_by(StockReservation.supplier_variant_id)
+        ).all()
+    }
+    for sv in mappings:
+        _check_balance_available(
+            supplier_variant_id=sv.id,
+            balance=balances.get(sv.id),
+            has_shortage=(sv.supplier_id, sv.variant_id) in open_shortages,
+            held=held_map.get(sv.id, 0),
+            quantity=quantities_by_sv[sv.id],
+        )
+    return balances
+
+
+def create_stock_reservations_batch(
+    db: Session,
+    requests: Sequence[tuple[SupplierVariant, object, int, str | None]],
+) -> list[StockReservation]:
+    """Hold reservations and allocate acquisitions in batched SQL round-trips."""
+    if not requests:
+        return []
+    cleaned_requests = [
+        (sv, line, qty, key.strip() if key and key.strip() else None)
+        for sv, line, qty, key in requests
+    ]
+    idemp_keys = [key for _sv, _line, _qty, key in cleaned_requests if key]
+    existing_by_key = (
+        {
+            r.idempotency_key: r
+            for r in db.scalars(
+                select(StockReservation).where(
+                    StockReservation.idempotency_key.in_(idemp_keys),
+                    StockReservation.stage.in_(OPEN_RESERVATION_STAGES),
+                )
+            )
+        }
+        if idemp_keys
+        else {}
+    )
+
+    reservations: list[StockReservation] = []
+    pending: list[tuple[StockReservation, SupplierVariant, object]] = []
+    for sv, line, qty, clean_idemp in cleaned_requests:
+        if qty <= 0:
+            raise ValueError(f"Reservation quantity must be strictly positive, got {qty}")
+        if clean_idemp and clean_idemp in existing_by_key:
+            reservations.append(existing_by_key[clean_idemp])
+            continue
+        res = StockReservation(
+            supplier_variant_id=sv.id,
+            order_line_id=line.id,
+            quantity=qty,
+            stage="held",
+            idempotency_key=clean_idemp,
+        )
+        reservations.append(res)
+        pending.append((res, sv, line))
+
+    if not pending:
+        return reservations
+
+    db.add_all([res for res, _sv, _line in pending])
+    db.flush()
+
+    allocatable = [(res, sv, line) for res, sv, line in pending if sv.supplier_cost_minor is not None]
+    if allocatable:
+        from app.models.owned_stock import OwnedStockLot
+        from app.models.supplier_finance import SupplierAgreement
+        from app.services.stock_ownership import allocate_acquisition
+
+        supplier_ids = list({sv.supplier_id for _res, sv, _line in allocatable})
+        agreements_by_supplier: dict[uuid.UUID, SupplierAgreement] = {}
+        for agr in db.scalars(
+            select(SupplierAgreement)
+            .where(
+                SupplierAgreement.supplier_id.in_(supplier_ids),
+                SupplierAgreement.is_active.is_(True),
+            )
+            .order_by(SupplierAgreement.created_at.desc())
+        ):
+            agreements_by_supplier.setdefault(agr.supplier_id, agr)
+
+        alloc_sv_ids = list({sv.id for _res, sv, _line in allocatable})
+        lots_by_sv: dict[uuid.UUID, list[OwnedStockLot]] = {}
+        for lot in db.scalars(
+            select(OwnedStockLot)
+            .where(
+                OwnedStockLot.supplier_variant_id.in_(alloc_sv_ids),
+                OwnedStockLot.remaining_quantity > 0,
+            )
+            .order_by(OwnedStockLot.created_at, OwnedStockLot.id)
+            .with_for_update()
+        ):
+            lots_by_sv.setdefault(lot.supplier_variant_id, []).append(lot)
+
+        for res, sv, line in allocatable:
+            allocate_acquisition(
+                db,
+                res,
+                line=line,
+                mapping=sv,
+                agreement=agreements_by_supplier.get(sv.supplier_id),
+                agreement_loaded=True,
+                lots=lots_by_sv.get(sv.id, []),
+                flush=False,
+            )
+        db.flush()
+
+    return reservations
 
 
 def transition_reservation_stage(

@@ -17,21 +17,35 @@ def owned_physical(db, mapping_id):
     return int(remaining + held)
 
 
-def allocate_acquisition(db, reservation):
-    line = db.get(OrderLine, reservation.order_line_id)
+def allocate_acquisition(
+    db,
+    reservation,
+    *,
+    line=None,
+    mapping=None,
+    agreement=None,
+    agreement_loaded: bool = False,
+    lots=None,
+    flush: bool = True,
+):
+    if line is None:
+        line = db.get(OrderLine, reservation.order_line_id)
     if line is None:
         return  # Retain orphan/legacy operational holds without inventing a purchase.
     if line.acquisition_snapshot is not None:
         return
-    mapping = db.get(SupplierVariant, reservation.supplier_variant_id)
+    if mapping is None:
+        mapping = db.get(SupplierVariant, reservation.supplier_variant_id)
     if mapping.supplier_cost_minor is None:
         raise ValueError('Set the acquisition cost before reserving stock.')
-    agreement = db.scalar(select(SupplierAgreement).where(
-        SupplierAgreement.supplier_id == mapping.supplier_id,
-        SupplierAgreement.is_active.is_(True)).order_by(SupplierAgreement.created_at.desc()))
-    lots = db.scalars(select(OwnedStockLot).where(
-        OwnedStockLot.supplier_variant_id == mapping.id, OwnedStockLot.remaining_quantity > 0)
-        .order_by(OwnedStockLot.created_at, OwnedStockLot.id).with_for_update()).all()
+    if not agreement_loaded:
+        agreement = db.scalar(select(SupplierAgreement).where(
+            SupplierAgreement.supplier_id == mapping.supplier_id,
+            SupplierAgreement.is_active.is_(True)).order_by(SupplierAgreement.created_at.desc()))
+    if lots is None:
+        lots = db.scalars(select(OwnedStockLot).where(
+            OwnedStockLot.supplier_variant_id == mapping.id, OwnedStockLot.remaining_quantity > 0)
+            .order_by(OwnedStockLot.created_at, OwnedStockLot.id).with_for_update()).all()
     remaining = reservation.quantity
     segments = []
     for lot in lots:
@@ -57,7 +71,8 @@ def allocate_acquisition(db, reservation):
     # The total is authoritative for mixed historical costs; never round a unit average.
     if len({s['unit_cost_minor'] for s in segments}) == 1:
         line.unit_cost_minor = segments[0]['unit_cost_minor']
-    db.flush()
+    if flush:
+        db.flush()
 
 
 def release_owned_allocation(db, reservation):

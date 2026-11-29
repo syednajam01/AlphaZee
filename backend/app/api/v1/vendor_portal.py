@@ -30,7 +30,7 @@ from app.schemas.vendor_portal import (
 )
 from app.services import vendor_portal as vp_service
 from app.services.client_address import client_address
-from app.services.passwords import DUMMY_HASH, verify_password
+from app.services.passwords import DUMMY_HASH, verify_password_bounded
 from app.services.vendor_session_store import (
     consume_vendor_login_attempt,
     csrf_token,
@@ -50,7 +50,7 @@ router = APIRouter(
     response_model=VendorSessionResponse,
     summary="Authenticate vendor user and set session cookie",
 )
-def vendor_login_endpoint(
+async def vendor_login_endpoint(
     payload: VendorLoginRequest,
     request: Request,
     response: Response,
@@ -64,20 +64,32 @@ def vendor_login_endpoint(
         )
 
     clean_username = payload.username.strip().lower()
-    vendor_user = db.scalar(
-        select(VendorUser)
-        .where(VendorUser.username == clean_username)
-        .with_for_update()
+    expected_hash = db.scalar(
+        select(VendorUser.password_hash)
+        .where(VendorUser.username == clean_username, VendorUser.is_active.is_(True))
+    )
+    # Release read transaction / DB snapshot before CPU-bound PBKDF2 hashing.
+    db.rollback()
+
+    valid_password = await verify_password_bounded(
+        payload.password,
+        expected_hash if expected_hash is not None else DUMMY_HASH,
     )
 
-    valid_password = False
-    if vendor_user and vendor_user.is_active:
-        valid_password = verify_password(payload.password, vendor_user.password_hash)
-    else:
-        # Constant-time dummy work to prevent timing side-channels
-        verify_password(payload.password, DUMMY_HASH)
+    if expected_hash is None or not valid_password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid vendor username or password",
+        )
 
-    if not vendor_user or not vendor_user.is_active or not valid_password:
+    vendor_user = db.scalar(
+        select(VendorUser).where(
+            VendorUser.username == clean_username,
+            VendorUser.is_active.is_(True),
+            VendorUser.password_hash == expected_hash,
+        )
+    )
+    if not vendor_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid vendor username or password",

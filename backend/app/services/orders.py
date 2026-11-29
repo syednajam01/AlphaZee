@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.catalog import AvailabilityStatus, Collection, Product, Variant
 from app.models.inventory import StockReservation, SupplierVariant
@@ -28,15 +28,14 @@ from app.models.orders import (
     PaymentReceipt,
     normalize_pakistan_phone,
 )
-from app.models.inventory import InventoryBalance
 from app.models.promotions import Coupon
 from app.services.checkout_attempts import fingerprint_order, lock_checkout_attempt, require_open_checkout_attempt
 from app.config import settings
-from app.queries.inventory import get_active_supplier_variant
 from app.queries.reservations import (
     InsufficientStockError,
-    create_stock_reservation,
+    create_stock_reservations_batch,
     transition_reservation_stage,
+    validate_and_lock_batch_stock,
 )
 
 
@@ -96,15 +95,14 @@ def generate_order_number() -> str:
 
 
 def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
+    order, _created = place_order_with_status(db, order_data)
+    return order
+
+
+def place_order_with_status(db: Session, order_data: CreateOrderDTO) -> tuple[Order, bool]:
     """
-    Atomically place an order:
-    1. Checks idempotency_key to prevent duplicate order submissions.
-    2. Validates and normalizes customer data.
-    3. Recalculates authoritative prices from the catalog database.
-    4. Resolves active supplier variants for each item.
-    5. Validates promotional coupon codes and computes discounts.
-    6. Creates immutable Order and OrderLine purchase snapshots.
-    7. Holds stock reservations for each item with row-level locking (reverts if stock unavailable).
+    Atomically place an order and report whether a new order was created (`True`)
+    or an existing idempotent replay was returned (`False`).
     """
     clean_idemp = (
         order_data.idempotency_key.strip()
@@ -125,7 +123,7 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
                     existing_order.checkout_session_hash != order_data.checkout_session_hash or
                     existing_order.request_fingerprint != fingerprint):
                 raise CheckoutAttemptConflict('Checkout attempt conflicts with an existing submission.')
-            return existing_order
+            return existing_order, False
         require_open_checkout_attempt(db, clean_idemp, order_data.checkout_session_hash)
     if not order_data.items:
         raise ValueError("Order must contain at least one item.")
@@ -139,7 +137,7 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
 
     clean_phone = normalize_pakistan_phone(order_data.customer_phone)
 
-    # 1. Pre-validate all items and resolve catalog & supplier linkages
+    # 1. Pre-validate all items and resolve catalog & supplier linkages in batch
     line_preparations = []
     subtotal_minor = 0
 
@@ -147,19 +145,74 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
     for item in order_data.items:
         quantities[item.variant_id] = quantities.get(item.variant_id, 0) + item.quantity
 
-    for variant_id, quantity in sorted(quantities.items()):
+    sorted_variant_ids = sorted(quantities.keys())
+    for variant_id in sorted_variant_ids:
+        quantity = quantities[variant_id]
         if quantity <= 0:
             raise ValueError(f"Item quantity must be strictly positive, got {quantity}")
 
-        # Shared catalog locks serialize against owner lifecycle/price edits without
-        # serializing independent buyers; reservation locks remain authoritative.
-        product_id = db.scalar(select(Variant.product_id).where(Variant.id == variant_id))
-        product = db.scalar(select(Product).where(Product.id == product_id).with_for_update(read=True).execution_options(populate_existing=True))
-        variant = db.scalar(select(Variant).where(Variant.id == variant_id).with_for_update(read=True).execution_options(populate_existing=True))
+    # Lock catalog rows in deterministic sorted order with FOR SHARE to avoid deadlocks
+    # while still blocking concurrent owner lifecycle/price mutations.
+    variants_by_id = {
+        v.id: v
+        for v in db.scalars(
+            select(Variant)
+            .where(Variant.id.in_(sorted_variant_ids))
+            .order_by(Variant.id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+    }
+    product_ids = sorted({v.product_id for v in variants_by_id.values()})
+    products_by_id = (
+        {
+            p.id: p
+            for p in db.scalars(
+                select(Product)
+                .where(Product.id.in_(product_ids))
+                .order_by(Product.id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        }
+        if product_ids
+        else {}
+    )
+    collection_ids = sorted({p.collection_id for p in products_by_id.values() if p.collection_id is not None})
+    collections_by_id = (
+        {
+            c.id: c
+            for c in db.scalars(
+                select(Collection)
+                .where(Collection.id.in_(collection_ids))
+                .order_by(Collection.id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        }
+        if collection_ids
+        else {}
+    )
+    active_sv_by_variant = {
+        sv.variant_id: sv
+        for sv in db.scalars(
+            select(SupplierVariant)
+            .options(joinedload(SupplierVariant.supplier))
+            .where(
+                SupplierVariant.variant_id.in_(sorted_variant_ids),
+                SupplierVariant.active.is_(True),
+            )
+        )
+    }
+
+    for variant_id in sorted_variant_ids:
+        quantity = quantities[variant_id]
+        variant = variants_by_id.get(variant_id)
         if variant is None:
             raise ValueError(f"Variant id {variant_id} not found in catalog.")
 
-        collection = db.scalar(select(Collection).where(Collection.id == product.collection_id).with_for_update(read=True).execution_options(populate_existing=True)) if product else None
+        product = products_by_id.get(variant.product_id)
+        collection = collections_by_id.get(product.collection_id) if product and product.collection_id else None
         if (product is None or product.status != 'published' or not product.is_active
                 or collection is None or not collection.is_active or variant.price_minor is None):
             raise ValueError('This product is no longer available for new orders.')
@@ -169,13 +222,12 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
                 f"Variant SKU {variant.sku!r} is not currently available for purchase."
             )
 
-        active_sv = get_active_supplier_variant(db, variant.id)
+        active_sv = active_sv_by_variant.get(variant.id)
         if active_sv is None:
             raise ValueError(
                 f"No active supplier configured for variant SKU {variant.sku!r}."
             )
 
-        product = variant.product
         if active_sv.supplier.status != 'active' or active_sv.supplier_cost_minor is None:
             raise ValueError('This variant requires an active supplier and wholesale cost before purchase.')
         unit_price_minor = variant.price_minor
@@ -216,13 +268,16 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
                                   'shipping_discount_minor': discount_amount_minor if coupon_res.is_free_shipping else 0}
         record_coupon_usage(db, coupon_res.code)
 
-    # Lock every shared balance in a stable order before creating any line or
-    # reservation. Adjustments take the same balance lock and recheck holds.
-    for supplier_variant_id in sorted({p['active_sv'].id for p in line_preparations}):
-        balance = db.scalar(select(InventoryBalance).where(
-            InventoryBalance.supplier_variant_id == supplier_variant_id).with_for_update())
-        if balance is None:
-            raise InsufficientStockError(f'No physical stock for supplier variant {supplier_variant_id}.')
+    # Lock every shared balance in a stable sorted order and verify availability once before creating order lines.
+    quantities_by_sv: dict[uuid.UUID, int] = {}
+    for prep in line_preparations:
+        sv_id = prep["active_sv"].id
+        quantities_by_sv[sv_id] = quantities_by_sv.get(sv_id, 0) + prep["quantity"]
+    validate_and_lock_batch_stock(
+        db,
+        [prep["active_sv"] for prep in line_preparations],
+        quantities_by_sv,
+    )
 
     total_minor = max(0, subtotal_minor - discount_amount_minor + shipping_fee_minor)
     if order_data.expected_total_minor is not None and total_minor != order_data.expected_total_minor:
@@ -264,40 +319,39 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
     db.add(order)
     db.flush()
 
-    # 3. Create Order Lines & Hold Stock Reservations
+    # 4. Batch-create Order Lines & Hold Stock Reservations
+    order_lines: list[OrderLine] = []
     for prep in line_preparations:
         variant = prep["variant"]
         product = prep["product"]
-        active_sv = prep["active_sv"]
-
-        order_line = OrderLine(
-            order_id=order.id,
-            variant_id=variant.id,
-            product_title_snapshot=product.title,
-            variant_sku_snapshot=variant.sku,
-            variant_size_snapshot=variant.size,
-            variant_color_snapshot=variant.color,
-            unit_price_minor=prep["unit_price_minor"],
-            unit_cost_minor=prep["unit_cost_minor"],
-            quantity=prep["quantity"],
-            line_total_minor=prep["line_total_minor"],
+        order_lines.append(
+            OrderLine(
+                order_id=order.id,
+                variant_id=variant.id,
+                product_title_snapshot=product.title,
+                variant_sku_snapshot=variant.sku,
+                variant_size_snapshot=variant.size,
+                variant_color_snapshot=variant.color,
+                unit_price_minor=prep["unit_price_minor"],
+                unit_cost_minor=prep["unit_cost_minor"],
+                quantity=prep["quantity"],
+                line_total_minor=prep["line_total_minor"],
+            )
         )
-        db.add(order_line)
-        db.flush()
-
-        line_idemp = f"{clean_idemp}:{variant.id}" if clean_idemp else None
-
-        # Hold stock reservation against the supplier variant
-        create_stock_reservation(
-            db,
-            supplier_variant_id=active_sv.id,
-            order_line_id=order_line.id,
-            quantity=prep["quantity"],
-            idempotency_key=line_idemp,
-        )
-
+    db.add_all(order_lines)
     db.flush()
-    return order
+
+    reservation_requests = [
+        (
+            prep["active_sv"],
+            line,
+            prep["quantity"],
+            f"{clean_idemp}:{prep['variant'].id}" if clean_idemp else None,
+        )
+        for prep, line in zip(line_preparations, order_lines)
+    ]
+    create_stock_reservations_batch(db, reservation_requests)
+    return order, True
 
 
 def upload_payment_receipt(

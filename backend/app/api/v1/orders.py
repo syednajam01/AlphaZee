@@ -58,6 +58,7 @@ from app.services.orders import (
     CheckoutAttemptConflict,
     OrderItemDTO,
     place_order,
+    place_order_with_status,
     upload_payment_receipt,
 )
 
@@ -81,8 +82,12 @@ def checkout_quote(payload: CheckoutQuoteRequest, db: Session = Depends(get_db))
         quantities[item.variant_id] = quantities.get(item.variant_id, 0) + item.quantity
     subtotal = 0
     try:
+        variants_by_id = {
+            v.id: v
+            for v in db.scalars(select(Variant).where(Variant.id.in_(quantities.keys())))
+        }
         for variant_id, quantity in quantities.items():
-            variant = db.get(Variant, variant_id)
+            variant = variants_by_id.get(variant_id)
             if not variant or not variant.is_active or variant.price_minor is None:
                 raise ValueError('A cart item is unavailable. Refresh your cart.')
             subtotal += variant.price_minor * quantity
@@ -102,7 +107,7 @@ def start_checkout_session(request: Request, response: Response):
     return mint_checkout_session(request, response)
 
 
-def _order_to_response(order: Order) -> OrderResponseSchema:
+def _order_to_response(order: Order, *, newly_created: bool = False) -> OrderResponseSchema:
     """Serialize SQLAlchemy Order into detailed Pydantic response."""
     lines = [
         OrderLineResponseSchema(
@@ -121,7 +126,7 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
         for line in order.lines
     ]
 
-    receipts = [
+    receipts = [] if newly_created else [
         PaymentReceiptResponseSchema(
             id=rec.id,
             receipt_image_url=rec.receipt_image_url,
@@ -132,12 +137,12 @@ def _order_to_response(order: Order) -> OrderResponseSchema:
         for rec in order.receipts
     ]
 
-    shipments = [
+    shipments = [] if newly_created else [
         ShipmentInfoSchema.from_orm_model(s)
         for s in getattr(order, "shipments", [])
     ]
 
-    returns = [
+    returns = [] if newly_created else [
         OrderReturnResponseSchema.from_return(r)
         for r in getattr(order, "returns", [])
     ]
@@ -247,10 +252,21 @@ def create_customer_order(
     )
 
     try:
-        order = place_order(db, dto)
+        order, created = place_order_with_status(db, dto)
         access_code, session_token = issue_checkout_access(db, order, checkout_token)
         db.commit()
-        db.refresh(order)
+        order = db.scalar(
+            select(Order)
+            .where(Order.id == order.id)
+            .options(
+                selectinload(Order.lines),
+                *(() if created else (
+                    selectinload(Order.receipts),
+                    selectinload(Order.shipments),
+                    selectinload(Order.returns),
+                )),
+            )
+        )
     except CheckoutAttemptConflict as err:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(err)) from err
@@ -277,7 +293,10 @@ def create_customer_order(
         ) from err
 
     set_order_session_cookie(response, session_token)
-    return OrderCreateResponseSchema(**_order_to_response(order).model_dump(), access_code=access_code)
+    return OrderCreateResponseSchema(
+        **_order_to_response(order, newly_created=created).model_dump(),
+        access_code=access_code,
+    )
 
 
 @router.post('/recover', response_model=OrderCreateResponseSchema,

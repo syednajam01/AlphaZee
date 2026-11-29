@@ -1,11 +1,25 @@
 """Server-side fee quotes. Unconfigured rules never become accidental business terms."""
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 from app.models.store_settings import StoreSettings
 from app.config import settings
 
 
 def quote_shipping(db, subtotal_minor, city, province):
-    rules = db.scalar(select(StoreSettings).order_by(StoreSettings.version.desc()).with_for_update(read=True))
+    rules = db.scalar(
+        select(StoreSettings)
+        .options(
+            load_only(
+                StoreSettings.version,
+                StoreSettings.shipping_rules_configured,
+                StoreSettings.shipping_coverage_area,
+                StoreSettings.standard_shipping_fee_minor,
+                StoreSettings.free_shipping_threshold_minor,
+            )
+        )
+        .order_by(StoreSettings.version.desc())
+        .with_for_update(read=True)
+    )
     if not rules or not rules.shipping_rules_configured:
         if not settings.is_production:
             return 0, {'configured': False, 'mode': 'local_sample', 'fee_minor': 0}

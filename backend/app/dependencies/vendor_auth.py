@@ -82,7 +82,8 @@ def require_vendor_session(
         supplied = request.headers.get("x-csrf-token", "")
         if not secrets.compare_digest(supplied, csrf_token(token)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid or missing CSRF token")
-        statement = statement.with_for_update(of=VendorSession)
+        # Shared lock blocks concurrent logout/revocation without serializing parallel vendor tabs.
+        statement = statement.with_for_update(read=True, of=VendorSession)
 
     row = db.execute(statement).first()
     if row is None:
