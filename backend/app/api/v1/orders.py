@@ -58,7 +58,6 @@ from app.services.orders import (
     CheckoutAttemptConflict,
     OrderItemDTO,
     place_order,
-    place_order_with_status,
     upload_payment_receipt,
 )
 
@@ -252,7 +251,8 @@ def create_customer_order(
     )
 
     try:
-        order, created = place_order_with_status(db, dto)
+        order = place_order(db, dto)
+        created = bool(getattr(order, "_newly_placed", False))
         access_code, session_token = issue_checkout_access(db, order, checkout_token)
         db.commit()
         order = db.scalar(

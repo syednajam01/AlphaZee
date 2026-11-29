@@ -95,14 +95,13 @@ def generate_order_number() -> str:
 
 
 def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
-    order, _created = place_order_with_status(db, order_data)
-    return order
-
-
-def place_order_with_status(db: Session, order_data: CreateOrderDTO) -> tuple[Order, bool]:
     """
-    Atomically place an order and report whether a new order was created (`True`)
-    or an existing idempotent replay was returned (`False`).
+    Atomically place an order:
+    1. Checks idempotency_key to prevent duplicate order submissions.
+    2. Validates and normalizes customer data.
+    3. Recalculates authoritative prices from the catalog database in batch.
+    4. Validates coupons, shipping, and locks/validates inventory balances in sorted order.
+    5. Creates immutable Order and OrderLine snapshots plus batched stock reservations.
     """
     clean_idemp = (
         order_data.idempotency_key.strip()
@@ -123,7 +122,7 @@ def place_order_with_status(db: Session, order_data: CreateOrderDTO) -> tuple[Or
                     existing_order.checkout_session_hash != order_data.checkout_session_hash or
                     existing_order.request_fingerprint != fingerprint):
                 raise CheckoutAttemptConflict('Checkout attempt conflicts with an existing submission.')
-            return existing_order, False
+            return existing_order
         require_open_checkout_attempt(db, clean_idemp, order_data.checkout_session_hash)
     if not order_data.items:
         raise ValueError("Order must contain at least one item.")
@@ -351,7 +350,8 @@ def place_order_with_status(db: Session, order_data: CreateOrderDTO) -> tuple[Or
         for prep, line in zip(line_preparations, order_lines)
     ]
     create_stock_reservations_batch(db, reservation_requests)
-    return order, True
+    order._newly_placed = True
+    return order
 
 
 def upload_payment_receipt(
