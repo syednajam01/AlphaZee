@@ -296,6 +296,6 @@ def content(request: Request, asset_id: str, variant: str | None = Query(None), 
     except CatalogError:
         raise HTTPException(404, 'Media not found') from None
     if not path.is_file():
-        service.evict_media_metadata_cache(asset_id)
+        service.evict_media_metadata_cache(asset_id, db=db)
         raise HTTPException(404, 'Media file not found')
     return FileResponse(path, media_type=content_type, headers=headers)

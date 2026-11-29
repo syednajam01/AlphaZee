@@ -12,12 +12,15 @@ Rules:
 
 from __future__ import annotations
 
-from typing import Optional
+import hashlib
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import TypeAdapter
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.services import cache
 from app.queries.catalog import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -51,6 +54,36 @@ def uncached_catalog(response: Response):
 
 
 router = APIRouter(tags=["catalog"], dependencies=[Depends(uncached_catalog)])
+
+_COLLECTIONS_CACHE_TTL = 60
+_PRODUCTS_CACHE_TTL = 45
+_HERO_CACHE_TTL = 60
+_PRODUCT_DETAIL_CACHE_TTL = 45
+
+_HERO_PRODUCTS_ADAPTER = TypeAdapter(list[HeroProductSchema])
+_HERO_SLIDES_ADAPTER = TypeAdapter(list[HeroSlidePublicSchema])
+
+
+def _cached_public_json(
+    *,
+    db: Session,
+    response: Response,
+    key_fn: Callable[[str], str],
+    ttl_seconds: int,
+    compute_fn: Callable[[], object],
+    dump_fn: Callable[[object], bytes],
+):
+    if not cache.cache_enabled():
+        return compute_fn()
+    scope = cache.db_scope(db)
+    key = key_fn(scope)
+    raw = cache.get_bytes(key)
+    if raw is not None:
+        return Response(content=raw, media_type="application/json", headers=dict(response.headers))
+    result = compute_fn()
+    encoded = dump_fn(result)
+    cache.set_bytes(key, encoded, ttl_seconds)
+    return Response(content=encoded, media_type="application/json", headers=dict(response.headers))
 
 
 def purchase_state(product, availability):
@@ -168,37 +201,47 @@ def _build_product_detail(product, db=None) -> ProductDetailSchema:
         "Inactive collections are excluded."
     ),
 )
-def list_collections(db: Session = Depends(get_db)) -> CollectionListResponse:
-    from sqlalchemy import func, select
-    from app.models.catalog import ProductCollection, Product
-    collections = get_active_collections(db)
-    counts = dict(db.execute(
-        select(ProductCollection.collection_id, func.count(ProductCollection.product_id))
-        .join(Product, Product.id == ProductCollection.product_id)
-        .where(Product.is_active.is_(True))
-        .group_by(ProductCollection.collection_id)
-    ).all())
-    return CollectionListResponse(
-        collections=[
-            CollectionSchema(
-                id=c.id,
-                slug=c.slug,
-                name=c.name,
-                description=c.description,
-                image_url=c.image_url,
-                hover_image_url=c.hover_image_url,
-                focal_x=c.focal_x if getattr(c, 'focal_x', None) is not None else 50,
-                focal_y=c.focal_y if getattr(c, 'focal_y', None) is not None else 50,
-                zoom_scale=c.zoom_scale if getattr(c, 'zoom_scale', None) is not None else 1.0,
-                hover_focal_x=c.hover_focal_x if getattr(c, 'hover_focal_x', None) is not None else 50,
-                hover_focal_y=c.hover_focal_y if getattr(c, 'hover_focal_y', None) is not None else 50,
-                hover_zoom_scale=c.hover_zoom_scale if getattr(c, 'hover_zoom_scale', None) is not None else 1.0,
-                display_order=c.display_order,
-                product_count=counts.get(c.id, 0),
-            )
-            for c in collections
-        ],
-        total=len(collections),
+def list_collections(response: Response, db: Session = Depends(get_db)):
+    def compute() -> CollectionListResponse:
+        from sqlalchemy import func, select
+        from app.models.catalog import ProductCollection, Product
+        collections = get_active_collections(db)
+        counts = dict(db.execute(
+            select(ProductCollection.collection_id, func.count(ProductCollection.product_id))
+            .join(Product, Product.id == ProductCollection.product_id)
+            .where(Product.is_active.is_(True))
+            .group_by(ProductCollection.collection_id)
+        ).all())
+        return CollectionListResponse(
+            collections=[
+                CollectionSchema(
+                    id=c.id,
+                    slug=c.slug,
+                    name=c.name,
+                    description=c.description,
+                    image_url=c.image_url,
+                    hover_image_url=c.hover_image_url,
+                    focal_x=c.focal_x if getattr(c, 'focal_x', None) is not None else 50,
+                    focal_y=c.focal_y if getattr(c, 'focal_y', None) is not None else 50,
+                    zoom_scale=c.zoom_scale if getattr(c, 'zoom_scale', None) is not None else 1.0,
+                    hover_focal_x=c.hover_focal_x if getattr(c, 'hover_focal_x', None) is not None else 50,
+                    hover_focal_y=c.hover_focal_y if getattr(c, 'hover_focal_y', None) is not None else 50,
+                    hover_zoom_scale=c.hover_zoom_scale if getattr(c, 'hover_zoom_scale', None) is not None else 1.0,
+                    display_order=c.display_order,
+                    product_count=counts.get(c.id, 0),
+                )
+                for c in collections
+            ],
+            total=len(collections),
+        )
+
+    return _cached_public_json(
+        db=db,
+        response=response,
+        key_fn=lambda scope: f"az:v1:{scope}:cols:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
+        ttl_seconds=_COLLECTIONS_CACHE_TTL,
+        compute_fn=compute,
+        dump_fn=lambda m: m.model_dump_json().encode("utf-8"),
     )
 
 
@@ -217,6 +260,7 @@ def list_collections(db: Session = Depends(get_db)) -> CollectionListResponse:
     ),
 )
 def list_products(
+    response: Response,
     db: Session = Depends(get_db),
     collection_id: Optional[str] = Query(
         default=None,
@@ -229,17 +273,33 @@ def list_products(
         le=MAX_PAGE_SIZE,
         description=f"Results per page. Maximum {MAX_PAGE_SIZE}.",
     ),
-) -> ProductListResponse:
-    products, total = get_active_products(
-        db, collection_id=collection_id, page=page, page_size=page_size
-    )
-    availability = public_availability(db, [v for p in products for v in p.variants if v.is_active])
-    return ProductListResponse(
-        products=[_build_product_summary(p, availability) for p in products],
-        total=total,
-        page=page,
-        page_size=page_size,
-        collection_id=collection_id,
+):
+    col_digest = hashlib.sha256((collection_id or "*").encode("utf-8")).hexdigest()[:16]
+
+    def compute() -> ProductListResponse:
+        products, total = get_active_products(
+            db, collection_id=collection_id, page=page, page_size=page_size
+        )
+        availability = public_availability(db, [v for p in products for v in p.variants if v.is_active])
+        return ProductListResponse(
+            products=[_build_product_summary(p, availability) for p in products],
+            total=total,
+            page=page,
+            page_size=page_size,
+            collection_id=collection_id,
+        )
+
+    def key_fn(scope: str) -> str:
+        cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
+        return f"az:v1:{scope}:prods:{cat_ep}:{stock_ep}:{col_digest}:{page}:{page_size}"
+
+    return _cached_public_json(
+        db=db,
+        response=response,
+        key_fn=key_fn,
+        ttl_seconds=_PRODUCTS_CACHE_TTL,
+        compute_fn=compute,
+        dump_fn=lambda m: m.model_dump_json().encode("utf-8"),
     )
 
 
@@ -253,50 +313,58 @@ def list_products(
         "The frontend must handle the empty-hero case gracefully."
     ),
 )
-def list_hero_products(db: Session = Depends(get_db)) -> list[HeroProductSchema]:
-    slides = get_active_hero_slides(db)
-    if slides:
-        result = []
-        for s in slides:
-            p = s.product
-            v_url = _slide_media_url(s.video)
-            p_url = _slide_media_url(s.poster) or (_slide_media_url(s.video.poster) if s.video and s.video.poster else None)
-            img_url = _slide_media_url(s.image)
-            min_minor = get_min_price_minor(p) if p else None
-            p_urls = storefront_urls(p) if p else {}
-            result.append(HeroProductSchema(
-                id=p.id if p else s.id,
-                slide_id=s.id,
-                slug=p.slug if p else None,
-                title=s.title or (p.title if p else 'AlphaZee'),
-                description=p.description if p else None,
-                collection_id=p.collection_id if p else s.target_collection_id,
-                image_url=p_urls.get('image_url') or img_url or p_url,
-                hover_image_url=p_urls.get('hover_image_url'),
-                badge=p.badge if p else None,
-                is_hero=True,
-                hero_order=s.display_order,
-                hero_benefit=s.benefit or (p.hero_benefit if p else None),
-                hero_image_url=img_url or p_urls.get('hero_image_url'),
-                hero_poster_url=p_url or p_urls.get('hero_poster_url'),
-                hero_video_url=v_url or p_urls.get('hero_video_url'),
-                min_price=CurrencyAmount.from_minor(min_minor) if min_minor is not None else None,
-                image_alt=primary_alt(p) if p else (s.title or ''),
-                availability='available' if p else 'unknown',
-            ))
-        return result
+def list_hero_products(response: Response, db: Session = Depends(get_db)):
+    def compute() -> list[HeroProductSchema]:
+        slides = get_active_hero_slides(db)
+        if slides:
+            result = []
+            for s in slides:
+                p = s.product
+                v_url = _slide_media_url(s.video)
+                p_url = _slide_media_url(s.poster) or (_slide_media_url(s.video.poster) if s.video and s.video.poster else None)
+                img_url = _slide_media_url(s.image)
+                min_minor = get_min_price_minor(p) if p else None
+                p_urls = storefront_urls(p) if p else {}
+                result.append(HeroProductSchema(
+                    id=p.id if p else s.id,
+                    slide_id=s.id,
+                    slug=p.slug if p else None,
+                    title=s.title or (p.title if p else 'AlphaZee'),
+                    description=p.description if p else None,
+                    collection_id=p.collection_id if p else s.target_collection_id,
+                    image_url=p_urls.get('image_url') or img_url or p_url,
+                    hover_image_url=p_urls.get('hover_image_url'),
+                    badge=p.badge if p else None,
+                    is_hero=True,
+                    hero_order=s.display_order,
+                    hero_benefit=s.benefit or (p.hero_benefit if p else None),
+                    hero_image_url=img_url or p_urls.get('hero_image_url'),
+                    hero_poster_url=p_url or p_urls.get('hero_poster_url'),
+                    hero_video_url=v_url or p_urls.get('hero_video_url'),
+                    min_price=CurrencyAmount.from_minor(min_minor) if min_minor is not None else None,
+                    image_alt=primary_alt(p) if p else (s.title or ''),
+                    availability='available' if p else 'unknown',
+                ))
+            return result
 
-    products = get_hero_products(db)
-    availability = public_availability(db, [v for p in products for v in p.variants if v.is_active])
-    return [_build_hero_product(p, availability) for p in products]
+        products = get_hero_products(db)
+        availability = public_availability(db, [v for p in products for v in p.variants if v.is_active])
+        return [_build_hero_product(p, availability) for p in products]
+
+    def key_fn(scope: str) -> str:
+        cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
+        return f"az:v1:{scope}:hero_prods:{cat_ep}:{stock_ep}"
+
+    return _cached_public_json(
+        db=db,
+        response=response,
+        key_fn=key_fn,
+        ttl_seconds=_HERO_CACHE_TTL,
+        compute_fn=compute,
+        dump_fn=lambda m: _HERO_PRODUCTS_ADAPTER.dump_json(m),
+    )
 
 
-@router.get(
-    "/hero/slides",
-    response_model=list[HeroSlidePublicSchema],
-    summary="List active hero slides",
-    description="Returns active homepage hero playlist slides ordered by display_order.",
-)
 def list_hero_slides(db: Session = Depends(get_db)) -> list[HeroSlidePublicSchema]:
     slides = get_active_hero_slides(db)
     result = []
@@ -328,6 +396,23 @@ def list_hero_slides(db: Session = Depends(get_db)) -> list[HeroSlidePublicSchem
     return result
 
 
+@router.get(
+    "/hero/slides",
+    response_model=list[HeroSlidePublicSchema],
+    summary="List active hero slides",
+    description="Returns active homepage hero playlist slides ordered by display_order.",
+)
+def hero_slides_endpoint(response: Response, db: Session = Depends(get_db)):
+    return _cached_public_json(
+        db=db,
+        response=response,
+        key_fn=lambda scope: f"az:v1:{scope}:hero_slides:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
+        ttl_seconds=_HERO_CACHE_TTL,
+        compute_fn=lambda: list_hero_slides(db),
+        dump_fn=lambda m: _HERO_SLIDES_ADAPTER.dump_json(m),
+    )
+
+
 @router.get('/catalog/products/{product_id}', response_model=ProductDetailSchema)
 def product_by_identity(product_id: str, db: Session = Depends(get_db)):
     product = get_product_by_id(db, product_id)
@@ -349,8 +434,24 @@ def product_by_identity(product_id: str, db: Session = Depends(get_db)):
         404: {"description": "Product not found or inactive."},
     },
 )
-def get_product(slug: str, db: Session = Depends(get_db)) -> ProductDetailSchema:
-    product = get_product_by_slug(db, slug)
-    if product is None:
-        raise HTTPException(status_code=404, detail="Product not found")
-    return _build_product_detail(product, db)
+def get_product(slug: str, response: Response, db: Session = Depends(get_db)):
+    slug_digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:24]
+
+    def compute() -> ProductDetailSchema:
+        product = get_product_by_slug(db, slug)
+        if product is None:
+            raise HTTPException(status_code=404, detail="Product not found")
+        return _build_product_detail(product, db)
+
+    def key_fn(scope: str) -> str:
+        cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
+        return f"az:v1:{scope}:prod:{cat_ep}:{stock_ep}:{slug_digest}"
+
+    return _cached_public_json(
+        db=db,
+        response=response,
+        key_fn=key_fn,
+        ttl_seconds=_PRODUCT_DETAIL_CACHE_TTL,
+        compute_fn=compute,
+        dump_fn=lambda m: m.model_dump_json().encode("utf-8"),
+    )

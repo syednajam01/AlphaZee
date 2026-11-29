@@ -13,7 +13,7 @@ from app.config import settings
 from app.models.catalog import Collection, Product
 from app.models.media import CatalogUpload, MediaAsset, ProductMedia, HeroSlide
 from app.services.owner_catalog import CatalogError, locked, publication_requirements
-from app.services import media_storage as storage
+from app.services import cache, media_storage as storage
 
 REFERENCE_LOCK = 7814620193981
 _MEDIA_META_CACHE_MAX = 2048
@@ -81,10 +81,26 @@ def _media_root_key() -> str:
     return str(settings.catalog_media_root.expanduser().resolve())
 
 
-def evict_media_metadata_cache(asset_id: str) -> None:
+def _media_redis_key(db, asset_id: str) -> str:
+    root_digest = hashlib.sha256(_media_root_key().encode('utf-8')).hexdigest()[:8]
+    return f'az:v1:{cache.db_scope(db)}:media:{root_digest}:{asset_id}'
+
+
+def _media_files_present(entry: tuple[str, str, str, str, str | None, str | None]) -> bool:
+    try:
+        if storage.object_path(entry[1]).is_file():
+            return entry[4] is None or storage.object_path(entry[4]).is_file()
+    except CatalogError:
+        pass
+    return False
+
+
+def evict_media_metadata_cache(asset_id: str, db=None) -> None:
     root = _media_root_key()
     with _MEDIA_META_LOCK:
         _MEDIA_META_CACHE.pop((root, asset_id), None)
+    if db is not None and cache.cache_enabled():
+        cache.delete_keys(_media_redis_key(db, asset_id))
 
 
 def get_ready_media_metadata(db, asset_id: str) -> tuple[str, str, str, str, str | None, str | None] | None:
@@ -96,13 +112,31 @@ def get_ready_media_metadata(db, asset_id: str) -> tuple[str, str, str, str, str
         if cached is not None:
             _MEDIA_META_CACHE.move_to_end(cache_key)
     if cached is not None:
-        try:
-            if storage.object_path(cached[1]).is_file():
-                if cached[4] is None or storage.object_path(cached[4]).is_file():
-                    return cached
-        except CatalogError:
-            pass
-        evict_media_metadata_cache(asset_id)
+        if _media_files_present(cached):
+            return cached
+        evict_media_metadata_cache(asset_id, db=db)
+
+    redis_key: str | None = None
+    if cache.cache_enabled():
+        redis_key = _media_redis_key(db, asset_id)
+        remote = cache.get_json(redis_key)
+        if isinstance(remote, list) and len(remote) == 6:
+            entry = (
+                str(remote[0]),
+                str(remote[1]),
+                str(remote[2]),
+                str(remote[3]),
+                str(remote[4]) if remote[4] is not None else None,
+                str(remote[5]) if remote[5] is not None else None,
+            )
+            if _media_files_present(entry):
+                with _MEDIA_META_LOCK:
+                    _MEDIA_META_CACHE[cache_key] = entry
+                    _MEDIA_META_CACHE.move_to_end(cache_key)
+                    while len(_MEDIA_META_CACHE) > _MEDIA_META_CACHE_MAX:
+                        _MEDIA_META_CACHE.popitem(last=False)
+                return entry
+            cache.delete_keys(redis_key)
 
     asset = db.get(MediaAsset, asset_id)
     if asset is None or asset.state != 'ready':
@@ -125,6 +159,8 @@ def get_ready_media_metadata(db, asset_id: str) -> tuple[str, str, str, str, str
             _MEDIA_META_CACHE.move_to_end(cache_key)
             while len(_MEDIA_META_CACHE) > _MEDIA_META_CACHE_MAX:
                 _MEDIA_META_CACHE.popitem(last=False)
+        if redis_key is not None:
+            cache.set_json(redis_key, list(entry), 3600)
     return entry
 
 
@@ -357,6 +393,7 @@ def replace_product_media(db, identifier, command):
     if product.status == 'published' and 'primary' not in roles:
         raise CatalogError('primary_required', 'Choose a replacement primary image or unpublish first')
     db.execute(delete(ProductMedia).where(ProductMedia.product_id == product.id))
+    cache.mark_epoch_dirty(db, 'cat')
     db.flush()
     # expire avoids stale ORM links from the bulk delete.
     db.expire(product, ['media_links'])

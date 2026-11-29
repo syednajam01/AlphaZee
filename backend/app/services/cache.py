@@ -10,12 +10,15 @@ Design invariants:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 from typing import Any
 
 import redis
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.request_context import record_cache_fallback
@@ -222,4 +225,150 @@ def redis_health() -> str:
     except Exception as exc:
         _record_failure("ping", exc)
         return "fallback"
+
+
+# ── Multi-worker Epoch Versioning & Session Commit Hooks ─────────────────────
+
+_CATALOG_TABLES = frozenset({
+    "collections",
+    "products",
+    "variants",
+    "product_collections",
+    "media_assets",
+    "product_media",
+    "hero_slides",
+})
+_STOCK_TABLES = frozenset({
+    "variants",
+    "supplier_variants",
+    "inventory_balances",
+    "stock_reservations",
+    "suppliers",
+    "vendor_stock_shortages",
+})
+_SETTINGS_TABLES = frozenset({"store_settings"})
+
+
+def db_scope(db: Session) -> str:
+    """Return a short non-secret digest identifying the target database bind."""
+    bind = db.get_bind()
+    url = getattr(bind, "url", None)
+    raw = str(url.render_as_string(hide_password=True)) if url is not None else str(id(bind))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def epoch_key(scope: str, name: str) -> str:
+    return f"az:ep:{scope}:{name}"
+
+
+def get_epochs_for_scope(scope: str, *names: str) -> tuple[str, ...]:
+    if not names:
+        return ()
+    values = mget_str([epoch_key(scope, name) for name in names])
+    return tuple(val if val and val.isdigit() else "0" for val in values)
+
+
+def bump_epochs_for_scope(scope: str, *names: str, media_ids: list[str] | set[str] | None = None,
+                          media_root_digest: str | None = None) -> None:
+    if not names and not media_ids:
+        return
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        pipe = client.pipeline(transaction=False)
+        for name in sorted(set(names)):
+            pipe.incr(epoch_key(scope, name))
+        if media_ids and media_root_digest:
+            keys = [f"az:v1:{scope}:media:{media_root_digest}:{mid}" for mid in sorted(set(media_ids)) if mid]
+            if keys:
+                pipe.delete(*keys)
+        pipe.execute()
+    except Exception as exc:
+        _record_failure("bump_epochs", exc)
+
+
+def mark_epoch_dirty(db: Session, *names: str, media_ids: list[str] | set[str] | None = None) -> None:
+    """Queue Redis epoch bumps to execute cleanly after this SQLAlchemy session commits."""
+    if not cache_enabled():
+        return
+    bumps: set[str] = db.info.setdefault("_redis_epoch_bumps", set())
+    bumps.update(names)
+    if media_ids:
+        evicts: set[str] = db.info.setdefault("_redis_media_evicts", set())
+        evicts.update(str(mid) for mid in media_ids if mid)
+    if "_redis_cache_scope" not in db.info:
+        try:
+            db.info["_redis_cache_scope"] = db_scope(db)
+        except Exception:
+            pass
+
+
+def _media_root_digest() -> str:
+    root = str(settings.catalog_media_root.expanduser().resolve())
+    return hashlib.sha256(root.encode("utf-8")).hexdigest()[:8]
+
+
+@event.listens_for(Session, "after_flush")
+def _track_epoch_tables_on_flush(session: Session, flush_context: Any) -> None:
+    if not cache_enabled():
+        return
+    bumps: set[str] | None = None
+    media_ids: set[str] | None = None
+
+    for obj in (*session.new, *session.dirty, *session.deleted):
+        table = getattr(obj, "__tablename__", None)
+        if not table:
+            continue
+        if table in _CATALOG_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("cat")
+            if table == "media_assets" and getattr(obj, "id", None):
+                if media_ids is None:
+                    media_ids = session.info.setdefault("_redis_media_evicts", set())
+                media_ids.add(str(obj.id))
+        if table in _STOCK_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("stock")
+        if table in _SETTINGS_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("set")
+
+    if (bumps or media_ids) and "_redis_cache_scope" not in session.info:
+        try:
+            session.info["_redis_cache_scope"] = db_scope(session)
+        except Exception:
+            pass
+
+
+@event.listens_for(Session, "after_commit")
+def _bump_epochs_after_commit(session: Session) -> None:
+    bumps: set[str] | None = session.info.pop("_redis_epoch_bumps", None)
+    media_ids: set[str] | None = session.info.pop("_redis_media_evicts", None)
+    scope = session.info.pop("_redis_cache_scope", None)
+    if not bumps and not media_ids:
+        return
+    if not cache_enabled():
+        return
+    if scope is None:
+        try:
+            scope = db_scope(session)
+        except Exception:
+            return
+    bump_epochs_for_scope(
+        scope,
+        *(bumps or ()),
+        media_ids=media_ids,
+        media_root_digest=_media_root_digest() if media_ids else None,
+    )
+
+
+@event.listens_for(Session, "after_rollback")
+def _discard_epochs_after_rollback(session: Session) -> None:
+    session.info.pop("_redis_epoch_bumps", None)
+    session.info.pop("_redis_media_evicts", None)
+    session.info.pop("_redis_cache_scope", None)
 

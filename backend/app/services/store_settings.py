@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models.store_settings import StoreSettings, StoreSettingsAuditLog, OwnerPreference
 from app.models.media import MediaAsset
+from app.services import cache
 from app.schemas.store_settings import (
     AdminStoreSettingsResponse,
     PublicStoreSettingsResponse,
@@ -33,9 +34,11 @@ def _settings_bind_key(db: Session) -> str:
     return str(url.render_as_string(hide_password=True)) if url is not None else str(id(bind))
 
 
-def invalidate_public_store_settings_cache() -> None:
+def invalidate_public_store_settings_cache(db: Session | None = None) -> None:
     with _PUBLIC_SETTINGS_LOCK:
         _PUBLIC_SETTINGS_CACHE.clear()
+    if db is not None:
+        cache.mark_epoch_dirty(db, 'set')
 
 
 DEFAULT_FAQS = [
@@ -145,6 +148,18 @@ def get_or_create_store_settings(db: Session) -> StoreSettings:
 
 def get_public_store_settings_with_version(db: Session) -> tuple[PublicStoreSettingsResponse, int]:
     """Return cached public store settings plus authoritative version when unchanged."""
+    redis_key: str | None = None
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        set_ep, cat_ep = cache.get_epochs_for_scope(scope, 'set', 'cat')
+        redis_key = f'az:v1:{scope}:settings:{set_ep}:{cat_ep}'
+        cached_remote = cache.get_json(redis_key)
+        if isinstance(cached_remote, dict) and 'version' in cached_remote and 'payload' in cached_remote:
+            try:
+                return PublicStoreSettingsResponse.model_validate(cached_remote['payload']), int(cached_remote['version'])
+            except Exception:
+                pass
+
     bind_key = _settings_bind_key(db)
     probe = db.execute(
         select(
@@ -163,6 +178,8 @@ def get_public_store_settings_with_version(db: Session) -> tuple[PublicStoreSett
         with _PUBLIC_SETTINGS_LOCK:
             cached = _PUBLIC_SETTINGS_CACHE.get(bind_key)
             if cached is not None and cached[0] == stamp:
+                if redis_key is not None:
+                    cache.set_json(redis_key, {'version': cached[2], 'payload': cached[1].model_dump(mode='json')}, 300)
                 return cached[1], cached[2]
 
     settings = get_or_create_store_settings(db)
@@ -217,6 +234,8 @@ def get_public_store_settings_with_version(db: Session) -> tuple[PublicStoreSett
     )
     with _PUBLIC_SETTINGS_LOCK:
         _PUBLIC_SETTINGS_CACHE[bind_key] = (stamp, payload, settings.version)
+    if redis_key is not None:
+        cache.set_json(redis_key, {'version': settings.version, 'payload': payload.model_dump(mode='json')}, 300)
     return payload, settings.version
 
 
@@ -371,7 +390,7 @@ def update_store_settings(
         )
         db.add(audit_log)
         db.flush()
-    invalidate_public_store_settings_cache()
+    invalidate_public_store_settings_cache(db)
 
     return get_admin_store_settings(db)
 
@@ -418,7 +437,7 @@ def publish_policy(
         )
         db.add(audit_log)
         db.flush()
-    invalidate_public_store_settings_cache()
+    invalidate_public_store_settings_cache(db)
 
     return get_admin_store_settings(db)
 
