@@ -144,6 +144,10 @@ jobs:
           NODE_PATH=/tmp/browser-ci/node_modules node ops/admin_mobile_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/navbar_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/vendor_matrix_smoke.cjs
+      - name: Verify checkout recovery and revocation over real HTTPS
+        env:
+          NODE_PATH: /tmp/browser-ci/node_modules
+        run: python3 ops/tests/integration_checkout_https.py
   ci-required:
     if: always()
     needs: [frontend, backend, operations, packaging]
