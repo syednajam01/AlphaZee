@@ -32,6 +32,12 @@ def _count_queries(engine, fn):
 
 
 def test_phase1_admin_vendor_and_finance_endpoints_use_constant_queries(db_session):
+    baseline_skus = get_inventory_summary_endpoint(db=db_session).total_variants
+    baseline_ov = get_admin_overview(db=db_session).total_skus
+    baseline_orders = list_admin_orders(order_status=None, order_id=None, q=None, page=1, page_size=20, db=db_session).total
+    baseline_media = list_media_library(db=db_session, page=1, page_size=20, q=None, kind=None)["total"]
+    baseline_liab = get_period_financial_report(db_session)["cash_reconciliation"]["supplier_liabilities_outstanding_minor"]
+
     now = datetime.now(timezone.utc)
     user = UserAccount(auth_subject="perf_phase1_owner", display_name="Phase 1 Owner", is_active=True)
     sup = Supplier(
@@ -181,11 +187,11 @@ def test_phase1_admin_vendor_and_finance_endpoints_use_constant_queries(db_sessi
     engine = db_session.get_bind()
 
     inv_res, inv_q = _count_queries(engine, lambda: get_inventory_summary_endpoint(db=db_session))
-    assert inv_res.total_variants == 30
-    assert inv_q <= 6, f"Expected <=6 SQL queries for 30 SKUs, got {inv_q}"
+    assert inv_res.total_variants == baseline_skus + 30
+    assert inv_q <= 6, f"Expected <=6 SQL queries for 30+ SKUs, got {inv_q}"
 
     ov_res, ov_q = _count_queries(engine, lambda: get_admin_overview(db=db_session))
-    assert ov_res.total_skus == 30
+    assert ov_res.total_skus == baseline_ov + 30
     assert ov_q <= 16, f"Expected <=16 SQL queries for overview, got {ov_q}"
 
     (v_items, v_total), v_q = _count_queries(engine, lambda: get_vendor_stock_list(db_session, sup.id, limit=50))
@@ -193,15 +199,15 @@ def test_phase1_admin_vendor_and_finance_endpoints_use_constant_queries(db_sessi
     assert v_q <= 8, f"Expected <=8 SQL queries for 30 vendor SKUs, got {v_q}"
 
     ord_res, ord_q = _count_queries(engine, lambda: list_admin_orders(order_status=None, order_id=None, q=None, page=1, page_size=20, db=db_session))
-    assert ord_res.total == 15
-    assert ord_q <= 10, f"Expected <=10 SQL queries for 15 admin orders, got {ord_q}"
+    assert ord_res.total == baseline_orders + 15
+    assert ord_q <= 10, f"Expected <=10 SQL queries for 15+ admin orders, got {ord_q}"
 
     med_res, med_q = _count_queries(engine, lambda: list_media_library(db=db_session, page=1, page_size=20, q=None, kind=None))
-    assert med_res["total"] == 15
-    assert med_q <= 8, f"Expected <=8 SQL queries for 15 media assets, got {med_q}"
+    assert med_res["total"] == baseline_media + 15
+    assert med_q <= 8, f"Expected <=8 SQL queries for 15+ media assets, got {med_q}"
 
     pnl_res, pnl_q = _count_queries(engine, lambda: get_period_financial_report(db_session))
-    assert pnl_res["cash_reconciliation"]["supplier_liabilities_outstanding_minor"] == 170000
+    assert pnl_res["cash_reconciliation"]["supplier_liabilities_outstanding_minor"] == baseline_liab + 170000
     assert pnl_q <= 36, f"Expected <=36 O(1) SQL queries for P&L across multiple suppliers, got {pnl_q}"
 
     sup_sum, sup_q = _count_queries(engine, lambda: get_supplier_ledger_summary(db_session, sup.id))
