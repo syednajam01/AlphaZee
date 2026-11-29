@@ -227,7 +227,8 @@ def main():
                RUNTIME_DATABASE_URL='postgresql://ci_runtime:separate-runtime-password-ci-only@db:5432/ci_app',
                SITE_DOMAIN='ci.alphazee.tech', APP_ENV='production', DEBUG='false',
                TEST_CHECKOUT_ENABLED='false', ALLOWED_ORIGINS='https://ci.alphazee.tech',
-               PRODUCTION_CHECKOUT_ENABLED='false')
+               PRODUCTION_CHECKOUT_ENABLED='false',
+               REDIS_PASSWORD='ci-only-redis-password-long-enough')
     def validate(values):
         compose = subprocess.run(['docker', 'compose', '-f', 'compose.prod.yml', 'config', '--quiet'],
                                  env=values, capture_output=True)

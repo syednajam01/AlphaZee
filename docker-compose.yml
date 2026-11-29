@@ -20,6 +20,18 @@ services:
       retries: 10
       start_period: 10s
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   migrate:
     build: ./backend
     environment:
@@ -38,6 +50,7 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql://alphazee:changeme@db:5432/alphazee_dev
+      REDIS_URL: redis://redis:6379/0
       APP_ENV: development
       REPORT_EXPORT_WORKER_ENABLED: "true"
       DEBUG: "true"
@@ -52,6 +65,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   web:

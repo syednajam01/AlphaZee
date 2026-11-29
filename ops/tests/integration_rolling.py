@@ -278,6 +278,7 @@ def main():
             'DATABASE_URL=postgresql://roll:sample-roll-db-owner-password@db:5432/roll_app\n'
             'MIGRATION_DATABASE_URL=postgresql://roll_migrate:sample-roll-migration-password@db:5432/roll_app\n'
             'RUNTIME_DATABASE_URL=postgresql://roll_runtime:sample-roll-runtime-password@db:5432/roll_app\n'
+            'REDIS_PASSWORD=sample-roll-redis-password\n'
             'SITE_DOMAIN=ci.alphazee.tech\nPRODUCTION_CHECKOUT_ENABLED=true\n', encoding='utf-8')
         ports = directory / 'ports.yml'
         ports.write_text('services:\n  web:\n    environment:\n      SITE_DOMAIN: ":80"\n'
@@ -295,13 +296,13 @@ def main():
             'web': {'image': 'alphazee-rolling-web-a'}}})
         initial_files = [base, str(initial_images), str(ports)]
         lab.config['compose_files'] = initial_files
-        first = {'sha': FIRST, 'sequence': 1, 'files': initial_files, 'env_file': str(environment), 'media_decoders': True}
+        first = {'sha': FIRST, 'sequence': 1, 'files': initial_files, 'env_file': str(environment), 'media_decoders': True, 'redis': True}
         candidate = None
         try:
             lab.live('up', '-d', '--wait', '--no-build', 'db')
             lab.live(*migration_args())
             first.update(head=lab.database_head(), env_sha256=sha256(environment.read_bytes()).hexdigest())
-            for service in ('media-decoder', 'receipt-decoder', 'api', 'web'):
+            for service in ('redis', 'media-decoder', 'receipt-decoder', 'api', 'web'):
                 lab.live('up', '-d', '--no-deps', '--no-build', '--wait', service)
             lab.find_ingress(first)
             seed = json.loads(lab.live('exec', '-T', 'api', 'python', '-c', SEED))

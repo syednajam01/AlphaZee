@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     database_lock_timeout_ms: int = Field(default=5000, ge=100, le=60000)
     database_statement_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
     database_idle_in_transaction_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
+
+    # ── Redis Cache & Coordination ────────────────────────────────────────────
+    redis_url: str | None = Field(default=None, exclude=True, repr=False)
+    redis_socket_timeout_seconds: float = Field(default=0.5, ge=0.05, le=5.0)
     catalog_media_root: Path = Path(__file__).resolve().parents[2] / '.local' / 'catalog-media'
     media_probe_timeout: int = Field(default=15, ge=1, le=60)
     media_decode_timeout: int = Field(default=30, ge=1, le=120)

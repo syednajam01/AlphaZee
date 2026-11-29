@@ -268,6 +268,30 @@ class Deployer:
         snapshot['database_roles_sha256'] = hashlib.sha256(supplement).hexdigest()
         return snapshot
 
+    def snapshot_redis_environment(self, directory, snapshot):
+        path = Path(snapshot['env_file'])
+        original = path.read_bytes()
+        if re.search(rb'(?m)^[ \t]*(?:export[ \t]+)?REDIS_PASSWORD[ \t]*=', original):
+            return snapshot
+        credentials = self.state / 'redis.env'
+        if credentials.is_symlink():
+            raise DeploymentError('Generated Redis configuration must be a private regular file.')
+        if not credentials.exists():
+            with TemporaryDirectory(dir=self.state) as temporary:
+                filename = Path(temporary) / 'redis.env'
+                with filename.open('x', encoding='ascii') as stream:
+                    filename.chmod(0o600)
+                    stream.write(f'REDIS_PASSWORD={secrets.token_hex(24)}\n')
+                filename.replace(credentials)
+        if not credentials.is_file() or (os.name == 'posix' and (
+                credentials.stat().st_uid != os.geteuid() or credentials.stat().st_mode & 0o077)):
+            raise DeploymentError('Generated Redis configuration must be owned by the deployment account and private.')
+        supplement = credentials.read_bytes()
+        with path.open('ab') as stream:
+            stream.write(b'\n' + supplement)
+        snapshot['redis_sha256'] = hashlib.sha256(supplement).hexdigest()
+        return snapshot
+
     def can_restore(self, current_head, target, compatible):
         # Do not silently reopen checkout or restore old bank credentials after a deliberate config change.
         role_digest = target.get('database_roles_sha256')
@@ -275,6 +299,12 @@ class Deployer:
             credentials = self.state / 'database-roles.env'
             if (credentials.is_symlink() or not credentials.is_file()
                     or hashlib.sha256(credentials.read_bytes()).hexdigest() != role_digest):
+                return False
+        redis_digest = target.get('redis_sha256')
+        if redis_digest:
+            credentials = self.state / 'redis.env'
+            if (credentials.is_symlink() or not credentials.is_file()
+                    or hashlib.sha256(credentials.read_bytes()).hexdigest() != redis_digest):
                 return False
         return (hashlib.sha256(self.environment.read_bytes()).hexdigest() == target.get('env_sha256')
                 and rollback_allowed(current_head, target['head'], compatible))
@@ -492,6 +522,8 @@ class Deployer:
         services = ('catalog-worker', 'api', 'web') if release.get('catalog_worker') else ('api', 'web')
         if release.get('media_decoders'):
             services = ('media-decoder', 'receipt-decoder') + services
+        if release.get('redis'):
+            services = ('redis',) + services
         for service in services:
             self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build', '--force-recreate', '--wait', '--wait-timeout', '120', service,
                          env_file=release['env_file'])
@@ -554,6 +586,9 @@ class Deployer:
              'stage-assets', sha])
 
     def start_slot(self, release):
+        if release.get('redis'):
+            self.compose(release['files'], 'up', '-d', '--no-deps', '--no-build',
+                         '--wait', '--wait-timeout', '120', 'redis', env_file=release['env_file'])
         if not release.get('slot'):
             services = []
             if release.get('media_decoders'):
@@ -744,15 +779,19 @@ class Deployer:
         files = [str(directory / 'compose.prod.yml'), str(self.override(
             directory, manifest['api'], manifest['web'], catalog_worker, media_decoders=True))]
         candidate_compose = directory / 'compose.prod.yml'
+        compose_text = candidate_compose.read_text(encoding='utf-8') if candidate_compose.exists() else ''
         environment = (self.snapshot_database_role_environment(directory)
-                       if candidate_compose.exists() and 'MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?' in
-                       candidate_compose.read_text(encoding='utf-8') else self.snapshot_environment(directory))
+                       if 'MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?' in compose_text
+                       else self.snapshot_environment(directory))
+        uses_redis = 'REDIS_PASSWORD: ${REDIS_PASSWORD:?' in compose_text
+        if uses_redis:
+            environment = self.snapshot_redis_environment(directory, environment)
         self.compose(files, 'config', '--quiet', env_file=environment['env_file'])
         backup = self.backup(manifest['sha'])
         # run always creates a new container; never reuse a stale completed migrate job.
         self.compose(files, *migration_args(), env_file=environment['env_file'])
         release = dict(manifest, head=target_head, files=files, backup=backup, catalog_worker=catalog_worker,
-                       media_decoders=True, **environment)
+                       media_decoders=True, redis=uses_redis, **environment)
         if ledger or self.config.get('rolling_release_enabled'):
             slot = 'green' if previous.get('slot') == 'blue' else 'blue'
             release = self.prepare_slot(directory, release, slot, self.edge())

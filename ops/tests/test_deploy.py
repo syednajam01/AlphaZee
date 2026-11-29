@@ -223,6 +223,35 @@ class ReleaseTransaction(unittest.TestCase):
         self.assertEqual([call.args[-1] for call in self.deployer.compose.call_args_list],
                          ['media-decoder', 'receipt-decoder', 'catalog-worker', 'api', 'web'])
 
+    def test_redis_environment_and_service_startup_order(self):
+        original = self.deployer.environment.read_bytes()
+        base_snapshot = self.deployer.snapshot_environment(self.release)
+        snap = self.deployer.snapshot_redis_environment(self.release, base_snapshot)
+        generated = (self.root / 'redis.env').read_bytes()
+        self.assertIn(b'REDIS_PASSWORD=', generated)
+        self.assertEqual(Path(snap['env_file']).read_bytes(), original + b'\n' + generated)
+        self.assertTrue(self.deployer.can_restore(HEAD, dict(snap, head=HEAD), []))
+        (self.root / 'redis.env').write_bytes(b'REDIS_PASSWORD=tampered\n')
+        self.assertFalse(self.deployer.can_restore(HEAD, dict(snap, head=HEAD), []))
+
+        self.deployer.running_catalog_worker = Mock(return_value='')
+        self.deployer.compose = Mock()
+        self.deployer.smoke = Mock()
+        state = {'files': ['compose.prod.yml'], 'env_file': 'sample.env', 'catalog_worker': True, 'media_decoders': True, 'redis': True}
+        deploy.Deployer.activate(self.deployer, state)
+        self.assertEqual([call.args[-1] for call in self.deployer.compose.call_args_list],
+                         ['redis', 'media-decoder', 'receipt-decoder', 'catalog-worker', 'api', 'web'])
+
+        self.deployer.compose.reset_mock()
+        self.deployer.slot_compose = Mock(return_value='a' * 12)
+        self.deployer.check_mounts = Mock()
+        self.config['expected_checkout_enabled'] = False
+        slot_state = dict(state, slot='blue', slot_file='slot.json', sha=SHA)
+        with patch.object(deploy, 'run', return_value=''):
+            deploy.Deployer.start_slot(self.deployer, slot_state)
+        self.deployer.compose.assert_called_once()
+        self.assertEqual(self.deployer.compose.call_args.args[-1], 'redis')
+
 
 class Validation(unittest.TestCase):
     def test_mutable_foreign_or_malformed_images_rejected(self):

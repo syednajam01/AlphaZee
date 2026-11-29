@@ -79,6 +79,7 @@ def main():
     passwords = {role: secrets.token_hex(20) for role in ('owner', 'migrate', 'runtime')}
     env = dict(os.environ, SITE_DOMAIN=HOST, PRODUCTION_CHECKOUT_ENABLED='true',
                POSTGRES_USER='checkout_fixture', POSTGRES_DB='checkout_fixture', POSTGRES_PASSWORD=passwords['owner'],
+               REDIS_PASSWORD=secrets.token_hex(20),
                HTTPS_TEST_ORIGIN=f'https://{HOST}', CHECKOUT_FIXTURE_OWNER_PASSWORD=secrets.token_hex(20),
                BANK_NAME='', BANK_ACCOUNT_TITLE='', BANK_ACCOUNT_NUMBER='', BANK_IBAN='', CATALOG_UPLOAD_ACCOUNT='')
     for key, role, login in (('DATABASE_URL', 'owner', 'checkout_fixture'),
@@ -129,7 +130,7 @@ services:
             assert re.fullmatch(r'127\.0\.0\.1:[0-9]+', address), 'Test TLS must be bound only to loopback'
             port = address.rsplit(':', 1)[1]
             env['HTTPS_TEST_ORIGIN'] = f'https://{HOST}:{port}'
-            compose('up', '-d', '--wait', '--no-build', 'db', 'media-decoder', 'receipt-decoder')
+            compose('up', '-d', '--wait', '--no-build', 'db', 'redis', 'media-decoder', 'receipt-decoder')
             compose(*migration_args())
             compose('up', '-d', '--no-deps', '--wait', '--no-build', 'api')
             compose('exec', '-T', '-e', 'CHECKOUT_FIXTURE_OWNER_PASSWORD', 'api', 'python', '-c', SEED)

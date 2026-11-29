@@ -17,6 +17,30 @@ services:
       retries: 12
       start_period: 20s
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "999:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,uid=999,gid=1000,mode=0700
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    command:
+      - sh
+      - -ec
+      - 'exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 256mb --maxmemory-policy allkeys-lru --save "" --dir /tmp'
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 320m
+    cpus: 0.5
+
   migrate:
     image: alphazee-api:${IMAGE_TAG:-local}
     build: ./backend
@@ -37,6 +61,7 @@ services:
         BANK_ACCOUNT_TITLE: ${BANK_ACCOUNT_TITLE:-}
         BANK_ACCOUNT_NUMBER: ${BANK_ACCOUNT_NUMBER:-}
         BANK_IBAN: ${BANK_IBAN:-}
+        REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
@@ -66,6 +91,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       media-decoder:
         condition: service_healthy
       receipt-decoder:
@@ -121,6 +148,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       media-decoder:
         condition: service_healthy
     restart: unless-stopped

@@ -14,6 +14,7 @@ _METRICS_LOCK = threading.Lock()
 _METRICS = {
     "transient_db_errors": 0,
     "slow_db_queries": 0,
+    "cache_fallbacks": 0,
 }
 
 
@@ -33,6 +34,11 @@ def record_transient_db_error() -> None:
 def record_slow_db_query() -> None:
     with _METRICS_LOCK:
         _METRICS["slow_db_queries"] += 1
+
+
+def record_cache_fallback() -> None:
+    with _METRICS_LOCK:
+        _METRICS["cache_fallbacks"] += 1
 
 
 def get_runtime_telemetry() -> dict[str, int]:
