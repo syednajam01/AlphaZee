@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import threading
 import uuid
 from typing import Any
 
@@ -20,6 +21,21 @@ from app.schemas.store_settings import (
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+_PUBLIC_SETTINGS_LOCK = threading.Lock()
+_PUBLIC_SETTINGS_CACHE: dict[str, tuple[tuple[Any, ...], PublicStoreSettingsResponse, int]] = {}
+
+
+def _settings_bind_key(db: Session) -> str:
+    bind = db.get_bind()
+    url = getattr(bind, 'url', None)
+    return str(url.render_as_string(hide_password=True)) if url is not None else str(id(bind))
+
+
+def invalidate_public_store_settings_cache() -> None:
+    with _PUBLIC_SETTINGS_LOCK:
+        _PUBLIC_SETTINGS_CACHE.clear()
 
 
 DEFAULT_FAQS = [
@@ -127,10 +143,31 @@ def get_or_create_store_settings(db: Session) -> StoreSettings:
     return settings
 
 
-def get_public_store_settings(db: Session) -> PublicStoreSettingsResponse:
+def get_public_store_settings_with_version(db: Session) -> tuple[PublicStoreSettingsResponse, int]:
+    """Return cached public store settings plus authoritative version when unchanged."""
+    bind_key = _settings_bind_key(db)
+    probe = db.execute(
+        select(
+            StoreSettings.id,
+            StoreSettings.version,
+            StoreSettings.updated_at,
+            StoreSettings.logo_media_id,
+            MediaAsset.state,
+        )
+        .outerjoin(MediaAsset, MediaAsset.id == StoreSettings.logo_media_id)
+        .order_by(StoreSettings.version.desc())
+        .limit(1)
+    ).first()
+    if probe is not None:
+        stamp = (str(probe[0]), probe[1], probe[2].isoformat() if probe[2] else None, probe[3], probe[4])
+        with _PUBLIC_SETTINGS_LOCK:
+            cached = _PUBLIC_SETTINGS_CACHE.get(bind_key)
+            if cached is not None and cached[0] == stamp:
+                return cached[1], cached[2]
+
     settings = get_or_create_store_settings(db)
     logo_url = _resolve_logo_url(settings.logo_media_id, db)
-    return PublicStoreSettingsResponse(
+    payload = PublicStoreSettingsResponse(
         brand_name=settings.brand_name,
         tagline=settings.tagline,
         announcement_banner_enabled=settings.announcement_banner_enabled,
@@ -170,6 +207,22 @@ def get_public_store_settings(db: Session) -> PublicStoreSettingsResponse:
         shipping_rules_configured=settings.shipping_rules_configured,
         free_shipping_threshold_minor=settings.free_shipping_threshold_minor,
     )
+    logo_state = 'ready' if logo_url is not None else None
+    stamp = (
+        str(settings.id),
+        settings.version,
+        settings.updated_at.isoformat() if settings.updated_at else None,
+        settings.logo_media_id,
+        logo_state,
+    )
+    with _PUBLIC_SETTINGS_LOCK:
+        _PUBLIC_SETTINGS_CACHE[bind_key] = (stamp, payload, settings.version)
+    return payload, settings.version
+
+
+def get_public_store_settings(db: Session) -> PublicStoreSettingsResponse:
+    payload, _version = get_public_store_settings_with_version(db)
+    return payload
 
 
 def get_admin_store_settings(db: Session) -> AdminStoreSettingsResponse:
@@ -318,6 +371,7 @@ def update_store_settings(
         )
         db.add(audit_log)
         db.flush()
+    invalidate_public_store_settings_cache()
 
     return get_admin_store_settings(db)
 
@@ -364,6 +418,7 @@ def publish_policy(
         )
         db.add(audit_log)
         db.flush()
+    invalidate_public_store_settings_cache()
 
     return get_admin_store_settings(db)
 

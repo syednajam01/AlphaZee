@@ -111,11 +111,11 @@ def object_path(key):
 
 
 VARIANT_SPECS = {
-    'thumb': {'max_dim': 300, 'quality': 80},
-    'card': {'max_dim': 800, 'quality': 82},
-    'stage': {'max_dim': 1600, 'quality': 84},
-    'full': {'max_dim': 1600, 'quality': 84},
-    'zoom': {'max_dim': 2560, 'quality': 86},
+    'thumb': {'max_dim': 300, 'quality': 80, 'method': 4},
+    'card': {'max_dim': 800, 'quality': 82, 'method': 4},
+    'stage': {'max_dim': 1600, 'quality': 84, 'method': 4},
+    'full': {'max_dim': 1600, 'quality': 84, 'method': 4},
+    'zoom': {'max_dim': 2560, 'quality': 86, 'method': 4},
 }
 
 
@@ -124,7 +124,7 @@ def variants_dir():
     vdir = root / 'variants'
     if vdir.is_symlink():
         raise RuntimeError('Media directories must not be symlinks')
-    vdir.mkdir(exist_ok=True)
+    vdir.mkdir(parents=True, exist_ok=True)
     if vdir.resolve().parent != root:
         raise RuntimeError('Unsafe media directory')
     return vdir
@@ -189,7 +189,7 @@ def render_image_variant(src, target, variant):
             alpha = clean.mode in ('RGBA', 'LA') or (clean.mode == 'P' and 'transparency' in clean.info)
             clean = clean.convert('RGBA' if alpha else 'RGB')
             clean.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-            clean.save(target, format='WEBP', quality=spec['quality'], method=6)
+            clean.save(target, format='WEBP', quality=spec['quality'], method=spec.get('method', 4))
         with Image.open(target, formats=['WEBP']) as rendition:
             rendition.load()
 
@@ -354,7 +354,7 @@ def validate_native(path: Path, kind, extension, *, optimize=False):
                         else:
                             clean = clean.convert(mode)
                         save_format, out_extension, out_content_type = 'WEBP', '.webp', 'image/webp'
-                        save_kwargs = {'quality': 83, 'method': 6}
+                        save_kwargs = {'quality': 83, 'method': 4}
                     elif detected_format == 'PNG':
                         if clean.mode not in ('RGB', 'RGBA'):
                             clean = clean.convert('RGBA' if 'transparency' in clean.info else 'RGB')

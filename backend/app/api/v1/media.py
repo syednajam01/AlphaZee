@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 from azure.core.exceptions import AzureError
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -22,6 +22,7 @@ from app.schemas.media import (
 )
 from app.services import media as service
 from app.services import media_storage as storage
+from app.services.http_cache import etag_matches
 from app.services.catalog_blob import BLOCK_SIZE, CatalogOriginals, managed_blob_service
 from app.services.owner_catalog import CatalogError, product_response, collection_response
 from app.api.v1.owner_catalog import persist
@@ -251,29 +252,50 @@ def detail(asset_id: str, db: Session = Depends(get_db)):
 
 
 @public_router.api_route('/media/{asset_id}/content', methods=['GET', 'HEAD'])
-def content(asset_id: str, variant: str | None = Query(None), db: Session = Depends(get_db)):
-    asset = db.get(MediaAsset, asset_id)
-    if asset is None or asset.state != 'ready': raise HTTPException(404, 'Media not found')
-    if variant:
-        if variant not in storage.VARIANT_SPECS:
-            raise HTTPException(400, 'Invalid variant requested')
-        image = asset if asset.kind == 'image' else (db.get(MediaAsset, asset.poster_id) if asset.poster_id else None)
-        if image is None or image.state != 'ready':
-            raise HTTPException(400, 'No image or video poster is available for this variant')
-        key, checksum = image.storage_key, image.checksum
+def content(request: Request, asset_id: str, variant: str | None = Query(None), db: Session = Depends(get_db)):
+    if variant and variant not in storage.VARIANT_SPECS:
+        raise HTTPException(400, 'Invalid variant requested')
+    meta = service.get_ready_media_metadata(db, asset_id)
+    if meta is None:
+        raise HTTPException(404, 'Media not found')
+    if getattr(db, 'in_transaction', lambda: False)():
         db.rollback()
+    kind, storage_key, content_type, checksum, poster_key, poster_checksum = meta
+    if variant:
+        if kind == 'image':
+            key, variant_checksum = storage_key, checksum
+        elif poster_key and poster_checksum:
+            key, variant_checksum = poster_key, poster_checksum
+        else:
+            raise HTTPException(400, 'No image or video poster is available for this variant')
+        etag = f'"{variant_checksum}_{variant}"'
+        headers = {
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'Content-Disposition': 'inline',
+            'ETag': etag,
+        }
+        if etag_matches(request.headers.get('if-none-match'), etag):
+            return Response(status_code=304, headers=headers)
         try:
             vpath = storage.ensure_image_variant(key, variant)
-            return FileResponse(vpath, media_type='image/webp', headers={
-                'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-                'Content-Disposition': 'inline', 'ETag': f'"{checksum}_{variant}"',
-            })
+            return FileResponse(vpath, media_type='image/webp', headers=headers)
         except CatalogError as e:
             raise HTTPException(e.status, e.detail) from None
-    try: path = storage.object_path(asset.storage_key)
-    except CatalogError: raise HTTPException(404, 'Media not found') from None
-    if not path.is_file(): raise HTTPException(404, 'Media file not found')
-    return FileResponse(path, media_type=asset.content_type, headers={
-        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable',
-        'Content-Disposition': 'inline', 'ETag': '"' + asset.checksum + '"',
-    })
+    etag = f'"{checksum}"'
+    headers = {
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Disposition': 'inline',
+        'ETag': etag,
+    }
+    if etag_matches(request.headers.get('if-none-match'), etag):
+        return Response(status_code=304, headers=headers)
+    try:
+        path = storage.object_path(storage_key)
+    except CatalogError:
+        raise HTTPException(404, 'Media not found') from None
+    if not path.is_file():
+        service.evict_media_metadata_cache(asset_id)
+        raise HTTPException(404, 'Media file not found')
+    return FileResponse(path, media_type=content_type, headers=headers)

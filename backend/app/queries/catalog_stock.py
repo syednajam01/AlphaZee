@@ -11,7 +11,22 @@ from app.services.stock_safety import shortage_predicate, has_open_shortage
 def public_availability(db, variants):
     ids = [v.id for v in variants]
     if not ids: return {}
-    held = select(StockReservation.supplier_variant_id.label('sv_id'), func.sum(StockReservation.quantity).label('quantity')).where(holding_predicate()).group_by(StockReservation.supplier_variant_id).subquery()
+    active_sv_ids = select(SupplierVariant.id).where(
+        SupplierVariant.variant_id.in_(ids),
+        SupplierVariant.active.is_(True),
+    )
+    held = (
+        select(
+            StockReservation.supplier_variant_id.label('sv_id'),
+            func.sum(StockReservation.quantity).label('quantity'),
+        )
+        .where(
+            StockReservation.supplier_variant_id.in_(active_sv_ids),
+            holding_predicate(),
+        )
+        .group_by(StockReservation.supplier_variant_id)
+        .subquery()
+    )
     eligible = set(db.scalars(select(SupplierVariant.variant_id)
         .join(Supplier, Supplier.id == SupplierVariant.supplier_id)
         .join(InventoryBalance, InventoryBalance.supplier_variant_id == SupplierVariant.id)

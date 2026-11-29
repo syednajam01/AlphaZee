@@ -95,10 +95,6 @@ def get_active_products(
             )
         )
 
-    # Count query (matches exact same base filters)
-    count_stmt = select(func.count()).select_from(base_stmt.subquery())
-    total = db.scalar(count_stmt) or 0
-
     # Data query — eager-load only active variants, with stable secondary sort
     data_stmt = (
         base_stmt
@@ -110,6 +106,13 @@ def get_active_products(
         .offset(offset)
     )
     products = list(db.scalars(data_stmt).all())
+
+    # Skip COUNT(*) on the common last/only page when row count already proves total.
+    if (page == 1 or len(products) > 0) and len(products) < page_size:
+        total = offset + len(products)
+    else:
+        count_stmt = select(func.count()).select_from(base_stmt.subquery())
+        total = db.scalar(count_stmt) or 0
 
     return products, total
 

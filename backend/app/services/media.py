@@ -1,16 +1,25 @@
 """Media transactions serialize reference edits/deletion; files precede ready rows."""
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import os
+import shutil
 from stat import S_ISREG
+import threading
 import uuid
 from sqlalchemy import delete, func, select, text
+from app.config import settings
 from app.models.catalog import Collection, Product
 from app.models.media import CatalogUpload, MediaAsset, ProductMedia, HeroSlide
 from app.services.owner_catalog import CatalogError, locked, publication_requirements
 from app.services import media_storage as storage
 
 REFERENCE_LOCK = 7814620193981
+_MEDIA_META_CACHE_MAX = 2048
+_MEDIA_META_LOCK = threading.Lock()
+# Maps (media_root, asset_id) -> (kind, storage_key, content_type, checksum, poster_key, poster_checksum)
+_MEDIA_META_CACHE: OrderedDict[tuple[str, str], tuple[str, str, str, str, str | None, str | None]] = OrderedDict()
 
 
 def reference_lock(db):
@@ -68,18 +77,95 @@ def ready(db, identifier, kind=None):
     return asset
 
 
+def _media_root_key() -> str:
+    return str(settings.catalog_media_root.expanduser().resolve())
+
+
+def evict_media_metadata_cache(asset_id: str) -> None:
+    root = _media_root_key()
+    with _MEDIA_META_LOCK:
+        _MEDIA_META_CACHE.pop((root, asset_id), None)
+
+
+def get_ready_media_metadata(db, asset_id: str) -> tuple[str, str, str, str, str | None, str | None] | None:
+    """Return immutable ready metadata (with optional video poster) from cache or DB."""
+    root = _media_root_key()
+    cache_key = (root, asset_id)
+    with _MEDIA_META_LOCK:
+        cached = _MEDIA_META_CACHE.get(cache_key)
+        if cached is not None:
+            _MEDIA_META_CACHE.move_to_end(cache_key)
+    if cached is not None:
+        try:
+            if storage.object_path(cached[1]).is_file():
+                if cached[4] is None or storage.object_path(cached[4]).is_file():
+                    return cached
+        except CatalogError:
+            pass
+        evict_media_metadata_cache(asset_id)
+
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.state != 'ready':
+        return None
+    poster_key = None
+    poster_checksum = None
+    if asset.poster_id:
+        poster = db.get(MediaAsset, asset.poster_id)
+        if poster is not None and poster.state == 'ready':
+            poster_key = poster.storage_key
+            poster_checksum = poster.checksum
+    entry = (asset.kind, asset.storage_key, asset.content_type, asset.checksum, poster_key, poster_checksum)
+    try:
+        master_exists = storage.object_path(asset.storage_key).is_file()
+    except CatalogError:
+        master_exists = False
+    if master_exists:
+        with _MEDIA_META_LOCK:
+            _MEDIA_META_CACHE[cache_key] = entry
+            _MEDIA_META_CACHE.move_to_end(cache_key)
+            while len(_MEDIA_META_CACHE) > _MEDIA_META_CACHE_MAX:
+                _MEDIA_META_CACHE.popitem(last=False)
+    return entry
+
+
 def prepare_variants(source, key, staging, temporary, *, required):
     outputs = []
-    for variant in storage.VARIANT_SPECS:
-        path = staging / (uuid.uuid4().hex + '.upload')
-        temporary.append(path)
+    # Group variants sharing identical encoding parameters so identical sizes (e.g. stage & full) encode once.
+    groups: list[tuple[dict, list[str]]] = []
+    for variant, spec in storage.VARIANT_SPECS.items():
+        matched = next((names for existing_spec, names in groups if existing_spec == spec), None)
+        if matched is not None:
+            matched.append(variant)
+        else:
+            groups.append((spec, [variant]))
+
+    def _render_group(group_variants: list[str]) -> list[tuple[object, object]]:
+        primary = group_variants[0]
+        primary_path = staging / (uuid.uuid4().hex + '.upload')
+        temporary.append(primary_path)
+        rendered: list[tuple[object, object]] = []
         try:
-            target = storage.variant_path(key, variant)
-            storage.prepare_image_variant(source, path, variant)
-            outputs.append((path, target))
+            storage.prepare_image_variant(source, primary_path, primary)
+            rendered.append((primary_path, storage.variant_path(key, primary)))
+            for alias in group_variants[1:]:
+                alias_path = staging / (uuid.uuid4().hex + '.upload')
+                temporary.append(alias_path)
+                shutil.copy2(primary_path, alias_path)
+                rendered.append((alias_path, storage.variant_path(key, alias)))
         except CatalogError:
             if required:
                 raise
+        return rendered
+
+    # Parallelize CPU-bound libwebp renders across threads only when running native Pillow;
+    # the external catalog-decoder socket enforces BoundedSemaphore(1) per container.
+    if storage.decoder_socket('catalog') or len(groups) <= 1:
+        for _spec, group_variants in groups:
+            outputs.extend(_render_group(group_variants))
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+            for rendered in pool.map(_render_group, [g for _spec, g in groups]):
+                outputs.extend(rendered)
     return outputs
 
 
@@ -650,6 +736,7 @@ def set_poster(db, identifier, command):
         raise CatalogError('poster_required', 'Unpublish or detach gallery videos before clearing their posters', 409)
     asset.poster_id = poster.id if poster else None
     asset.edit_version += 1
+    evict_media_metadata_cache(identifier)
     return asset
 
 
@@ -679,6 +766,7 @@ def delete_asset(db, identifier, command):
     asset.edit_version += 1
     path = storage.object_path(asset.storage_key)
     db.commit()
+    evict_media_metadata_cache(identifier)
     # Tombstone first: a failed unlink cannot make deleted bytes publicly accessible.
     try:
         path.unlink(missing_ok=True)

@@ -1,7 +1,7 @@
 """API endpoints for store settings, policies, audit history, and owner preferences."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -16,6 +16,7 @@ from app.schemas.store_settings import (
     UpdateStoreSettingsRequest,
 )
 from app.services import store_settings as service
+from app.services.http_cache import etag_matches
 
 public_router = APIRouter(tags=['store-settings'])
 admin_router = APIRouter(prefix='/admin', tags=['admin-settings'])
@@ -24,9 +25,18 @@ admin_router = APIRouter(prefix='/admin', tags=['admin-settings'])
 # ── Public Endpoints ──────────────────────────────────────────────────────────
 
 @public_router.get('/store/settings', response_model=PublicStoreSettingsResponse)
-def get_public_settings(db: Session = Depends(get_db)):
+def get_public_settings(request: Request, response: Response, db: Session = Depends(get_db)):
     """Fetch public-safe store branding, announcement banner, theme tokens, and published policies."""
-    return service.get_public_store_settings(db)
+    payload, version = service.get_public_store_settings_with_version(db)
+    etag = f'"settings-v{version}"'
+    headers = {
+        'Cache-Control': 'public, max-age=30, stale-while-revalidate=120',
+        'ETag': etag,
+    }
+    if etag_matches(request.headers.get('if-none-match'), etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return payload
 
 
 # ── Admin Store Settings ──────────────────────────────────────────────────────
