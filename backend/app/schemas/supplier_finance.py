@@ -4,11 +4,19 @@ supplier_finance.py — Pydantic schemas for supplier agreements, manual ledger 
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def normalize_invoice_line_ref(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = re.sub(r"\s+", " ", value.strip())
+    return cleaned or None
 
 
 PayableTriggerType = Literal["manual", "confirmed_pickup", "dispatch", "delivery"]
@@ -49,6 +57,7 @@ class SupplierLedgerEntrySchema(BaseModel):
     order_line_id: Optional[uuid.UUID] = None
     shipment_id: Optional[uuid.UUID] = None
     reference: str
+    invoice_line_ref: Optional[str] = None
     effective_date: date
     status: str
     reversal_entry_id: Optional[uuid.UUID] = None
@@ -65,19 +74,31 @@ class ManualChargeRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
     amount_minor: int = Field(gt=0, description="Amount in paisas (positive)")
     reference: str = Field(min_length=1, max_length=120, description="Invoice or reference number")
+    invoice_line_ref: Optional[str] = Field(default=None, max_length=80, description="Unique line identifier within an invoice")
     effective_date: date = Field(description="Date the charge was incurred")
     notes: Optional[str] = Field(default=None, max_length=500)
     order_id: Optional[uuid.UUID] = None
     order_line_id: Optional[uuid.UUID] = None
+
+    @field_validator("invoice_line_ref", mode="before")
+    @classmethod
+    def clean_invoice_line_ref(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_invoice_line_ref(v)
 
 
 class ManualCreditNoteRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
     amount_minor: int = Field(gt=0, description="Credit amount in paisas (positive)")
     reference: str = Field(min_length=1, max_length=120, description="Credit note or agreement reference")
+    invoice_line_ref: Optional[str] = Field(default=None, max_length=80, description="Unique line identifier within a credit invoice")
     effective_date: date = Field(description="Date credit was accepted by vendor")
     notes: Optional[str] = Field(default=None, max_length=500)
     order_id: Optional[uuid.UUID] = None
+
+    @field_validator("invoice_line_ref", mode="before")
+    @classmethod
+    def clean_invoice_line_ref(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_invoice_line_ref(v)
 
 
 class ReverseLedgerEntryRequest(BaseModel):
@@ -179,6 +200,7 @@ class SupplierPaymentAllocationSchema(BaseModel):
 class UnpaidChargeItemSchema(BaseModel):
     id: uuid.UUID
     reference: str
+    invoice_line_ref: Optional[str] = None
     effective_date: date
     amount_minor: int
     allocated_amount_minor: int
@@ -188,6 +210,7 @@ class UnpaidChargeItemSchema(BaseModel):
 class UnallocatedPaymentItemSchema(BaseModel):
     id: uuid.UUID
     reference: str
+    invoice_line_ref: Optional[str] = None
     effective_date: date
     amount_minor: int
     allocated_amount_minor: int

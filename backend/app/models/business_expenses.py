@@ -73,6 +73,15 @@ class BusinessExpense(Base):
         Index("ix_business_expenses_shipment", "linked_shipment_id"),
         Index("ix_business_expenses_return", "linked_return_id"),
         Index("ix_business_expenses_settlement", "linked_courier_settlement_id"),
+        Index(
+            "uq_business_expenses_invoice_line",
+            text("lower(btrim(payee))"),
+            "category",
+            text("lower(btrim(reference))"),
+            text("lower(btrim(invoice_line_ref))"),
+            unique=True,
+            postgresql_where=text("reference IS NOT NULL AND invoice_line_ref IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -114,6 +123,11 @@ class BusinessExpense(Base):
 
     reference: Mapped[str | None] = mapped_column(
         String(120),
+        nullable=True,
+    )
+
+    invoice_line_ref: Mapped[str | None] = mapped_column(
+        String(80),
         nullable=True,
     )
 

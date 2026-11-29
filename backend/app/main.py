@@ -11,12 +11,18 @@ Architecture rules enforced here:
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Response, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
+
+from app.request_context import record_transient_db_error, request_id_var, resolve_request_id
+
+logger = logging.getLogger("alphazee.api")
 
 from app.api.v1 import admin as admin_router
 from app.api.v1 import auth as auth_router
@@ -64,7 +70,8 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Accept", "Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+    allow_headers=["Accept", "Content-Type", "X-CSRF-Token", "Idempotency-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After"],
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────
@@ -91,7 +98,14 @@ app.include_router(store_settings_router.admin_router, prefix="/api/v1")
 
 @app.middleware('http')
 async def private_owner_responses(request: Request, call_next):
-    response = await call_next(request)
+    req_id = resolve_request_id(request.headers.get('x-request-id'))
+    request.state.request_id = req_id
+    token = request_id_var.set(req_id)
+    try:
+        response = await call_next(request)
+    finally:
+        request_id_var.reset(token)
+    response.headers['X-Request-ID'] = req_id
     if request.url.path.startswith(('/api/v1/auth/', '/api/v1/vendor/', '/api/v1/admin/',
                                     '/api/v1/orders', '/api/v1/returns/')):
         response.headers['Cache-Control'] = 'no-store'
@@ -110,9 +124,24 @@ async def validation_error(request: Request, error: RequestValidationError):
 
 @app.exception_handler(OperationalError)
 @app.exception_handler(DatabaseTimeout)
-async def database_unavailable(_request: Request, _error):
-    return JSONResponse({'detail': 'The store is busy or temporarily unavailable. Retry your last action.'},
-                        status_code=503, headers={'Retry-After': '2', 'Cache-Control': 'no-store'})
+async def database_unavailable(request: Request, error):
+    req_id = getattr(request.state, 'request_id', None) or resolve_request_id(request.headers.get('x-request-id'))
+    orig = getattr(error, 'orig', error)
+    pgcode = getattr(orig, 'pgcode', None)
+    record_transient_db_error()
+    logger.warning(
+        "Transient DB unavailability request_id=%s method=%s path=%s error=%s pgcode=%s",
+        req_id,
+        request.method,
+        request.url.path,
+        type(orig).__name__,
+        pgcode,
+    )
+    return JSONResponse(
+        {'detail': 'The store is busy or temporarily unavailable. Retry your last action.', 'request_id': req_id},
+        status_code=503,
+        headers={'Retry-After': '2', 'Cache-Control': 'no-store', 'X-Request-ID': req_id},
+    )
 
 
 @app.get("/api/v1/storefront/capabilities")

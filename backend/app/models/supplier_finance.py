@@ -183,6 +183,17 @@ class SupplierLedgerEntry(Base):
             unique=True,
             postgresql_where=text("source_event_key IS NOT NULL"),
         ),
+        Index(
+            "uq_supplier_ledger_invoice_line",
+            "supplier_id",
+            "entry_type",
+            text("lower(btrim(reference))"),
+            text("lower(btrim(invoice_line_ref))"),
+            unique=True,
+            postgresql_where=text(
+                "status = 'posted' AND entry_type IN ('charge', 'credit_note') AND invoice_line_ref IS NOT NULL"
+            ),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -225,6 +236,7 @@ class SupplierLedgerEntry(Base):
     )
 
     reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    invoice_line_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     effective_date: Mapped[date] = mapped_column(Date, nullable=False)
 
     status: Mapped[str] = mapped_column(

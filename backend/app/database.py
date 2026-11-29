@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import time
 from typing import Generator
 
 from psycopg2 import OperationalError
@@ -7,7 +9,10 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
+from app.request_context import record_slow_db_query, request_id_var
 from app.runtime_database_role import runtime_role_is_restricted
+
+logger = logging.getLogger("alphazee.db")
 
 # ── Engine ────────────────────────────────────────────────────────────────────
 # pool_pre_ping=True revalidates connections before use, avoiding stale
@@ -33,6 +38,25 @@ def new_db_engine(*, pool_size: int, max_overflow: int, database_url: str | None
     )
     if settings.is_production:
         event.listen(database_engine, 'connect', require_production_runtime_role)
+
+    @event.listens_for(database_engine, 'before_cursor_execute')
+    def _mark_query_start(conn, _cursor, _statement, _parameters, _context, _executemany):
+        conn.info['_az_query_started'] = time.monotonic()
+
+    @event.listens_for(database_engine, 'after_cursor_execute')
+    def _record_slow_query(conn, _cursor, _statement, _parameters, _context, _executemany):
+        started = conn.info.pop('_az_query_started', None)
+        if started is None:
+            return
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        if elapsed_ms >= 500.0:
+            record_slow_db_query()
+            logger.warning(
+                "Slow SQL query elapsed_ms=%.1f request_id=%s",
+                elapsed_ms,
+                request_id_var.get(),
+            )
+
     return database_engine
 
 

@@ -271,6 +271,7 @@ def list_supplier_ledger_entries(
             "order_line_id": entry.order_line_id,
             "shipment_id": entry.shipment_id,
             "reference": entry.reference,
+            "invoice_line_ref": entry.invoice_line_ref,
             "effective_date": entry.effective_date,
             "status": entry.status,
             "reversal_entry_id": entry.reversal_entry_id,
@@ -285,35 +286,64 @@ def list_supplier_ledger_entries(
     return results, total, summary
 
 
-def post_manual_charge(
+def _post_manual_ledger_line(
     db: Session,
     supplier_id: uuid.UUID,
-    payload: ManualChargeRequest,
-    actor_id: uuid.UUID | None = None,
+    *,
+    entry_type: str,
+    direction: str,
+    key_prefix: str,
+    payload: ManualChargeRequest | ManualCreditNoteRequest,
+    order_line_id: uuid.UUID | None,
+    actor_id: uuid.UUID | None,
 ) -> SupplierLedgerEntry:
-    """Manually post an approved supplier charge (increases liability)."""
     supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
-    source_key = f'charge:{supplier_id}:{payload.idempotency_key}' if payload.idempotency_key else None
+    clean_reference = payload.reference.strip()
+    source_key = f"{key_prefix}:{supplier_id}:{payload.idempotency_key}" if payload.idempotency_key else None
     fingerprint = command_fingerprint(payload) if source_key else None
     if source_key:
         existing = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.source_event_key == source_key))
         if existing:
             if existing.request_fingerprint != fingerprint:
-                raise HTTPException(409, 'This charge key belongs to different charge details.')
+                raise HTTPException(409, f"This {key_prefix} key belongs to different details.")
             return existing
+
+    if payload.invoice_line_ref:
+        existing_line = db.scalar(
+            select(SupplierLedgerEntry).where(
+                SupplierLedgerEntry.supplier_id == supplier_id,
+                SupplierLedgerEntry.entry_type == entry_type,
+                SupplierLedgerEntry.status == "posted",
+                func.lower(func.btrim(SupplierLedgerEntry.reference)) == clean_reference.lower(),
+                func.lower(func.btrim(SupplierLedgerEntry.invoice_line_ref)) == payload.invoice_line_ref.lower(),
+            )
+        )
+        if existing_line:
+            same_business_fields = (
+                existing_line.amount_minor == payload.amount_minor
+                and existing_line.effective_date == payload.effective_date
+                and existing_line.order_id == payload.order_id
+                and existing_line.order_line_id == order_line_id
+                and (existing_line.notes or None) == (payload.notes or None)
+            )
+            if same_business_fields:
+                return existing_line
+            raise HTTPException(409, "This invoice line reference already exists with different details.")
+
     entry = SupplierLedgerEntry(
         supplier_id=supplier_id,
-        entry_type=LedgerEntryType.CHARGE.value,
+        entry_type=entry_type,
         amount_minor=payload.amount_minor,
-        direction=LedgerDirection.CREDIT.value,
+        direction=direction,
         source_event_key=source_key,
         request_fingerprint=fingerprint,
         order_id=payload.order_id,
-        order_line_id=payload.order_line_id,
-        reference=payload.reference,
+        order_line_id=order_line_id,
+        reference=clean_reference,
+        invoice_line_ref=payload.invoice_line_ref,
         effective_date=payload.effective_date,
         status="posted",
         notes=payload.notes,
@@ -321,10 +351,33 @@ def post_manual_charge(
         recorded_at=_utcnow(),
     )
     db.add(entry)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(409, "This invoice line or command key was already recorded.") from error
     db.commit()
     db.refresh(entry)
     return entry
+
+
+def post_manual_charge(
+    db: Session,
+    supplier_id: uuid.UUID,
+    payload: ManualChargeRequest,
+    actor_id: uuid.UUID | None = None,
+) -> SupplierLedgerEntry:
+    """Manually post an approved supplier charge (increases liability)."""
+    return _post_manual_ledger_line(
+        db,
+        supplier_id,
+        entry_type=LedgerEntryType.CHARGE.value,
+        direction=LedgerDirection.CREDIT.value,
+        key_prefix="charge",
+        payload=payload,
+        order_line_id=payload.order_line_id,
+        actor_id=actor_id,
+    )
 
 
 def post_manual_credit_note(
@@ -334,38 +387,16 @@ def post_manual_credit_note(
     actor_id: uuid.UUID | None = None,
 ) -> SupplierLedgerEntry:
     """Manually post an acknowledged vendor credit note (decreases liability)."""
-    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
-    if not supplier:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
-
-    source_key = f'credit-note:{supplier_id}:{payload.idempotency_key}' if payload.idempotency_key else None
-    fingerprint = command_fingerprint(payload) if source_key else None
-    if source_key:
-        existing = db.scalar(select(SupplierLedgerEntry).where(SupplierLedgerEntry.source_event_key == source_key))
-        if existing:
-            if existing.request_fingerprint != fingerprint:
-                raise HTTPException(409, 'This credit key belongs to different credit details.')
-            return existing
-    entry = SupplierLedgerEntry(
-        supplier_id=supplier_id,
+    return _post_manual_ledger_line(
+        db,
+        supplier_id,
         entry_type=LedgerEntryType.CREDIT_NOTE.value,
-        amount_minor=payload.amount_minor,
         direction=LedgerDirection.DEBIT.value,
-        source_event_key=source_key,
-        request_fingerprint=fingerprint,
-        order_id=payload.order_id,
-        reference=payload.reference,
-        effective_date=payload.effective_date,
-        status="posted",
-        notes=payload.notes,
-        recorded_by_user_id=actor_id,
-        recorded_at=_utcnow(),
+        key_prefix="credit-note",
+        payload=payload,
+        order_line_id=None,
+        actor_id=actor_id,
     )
-    db.add(entry)
-    db.flush()
-    db.commit()
-    db.refresh(entry)
-    return entry
 
 
 def reverse_ledger_entry(
@@ -447,7 +478,7 @@ def preview_opening_balance(
     payload: OpeningBalanceRequest,
 ) -> dict:
     """Preview the exact financial impact of an opening balance entry before committing."""
-    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
+    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id))
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
@@ -897,7 +928,7 @@ def get_unpaid_charges_and_advances(
     supplier_id: uuid.UUID,
 ) -> dict:
     """Return lists of unpaid charges and unallocated payments/advances for this supplier."""
-    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
+    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id))
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 
@@ -989,7 +1020,7 @@ def get_supplier_statement(
     Generate period statement with exact opening, movement, and closing balances.
     Formula: Opening Balance + Period Movement == Closing Balance.
     """
-    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
+    supplier = db.scalar(select(Supplier).where(Supplier.id == supplier_id))
     if not supplier:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Supplier {supplier_id} not found")
 

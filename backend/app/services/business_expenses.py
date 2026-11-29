@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.business_expenses import BusinessExpense
@@ -43,6 +44,12 @@ def create_business_expense(
     Record an immutable categorized business expense.
     """
     key = payload.idempotency_key
+    clean_reference = payload.reference.strip() if payload.reference else None
+    if clean_reference == "":
+        clean_reference = None
+    if payload.invoice_line_ref and not clean_reference:
+        raise ValueError("Reference is required when specifying an invoice line reference.")
+
     fingerprint = command_fingerprint(payload) if key else None
     if key:
         lock_command_key(db, f'expense:{key}')
@@ -51,6 +58,37 @@ def create_business_expense(
             if existing.request_fingerprint != fingerprint:
                 raise ExpenseCommandConflict('This expense key belongs to different expense details.')
             return existing
+
+    if payload.invoice_line_ref and clean_reference:
+        lock_command_key(
+            db,
+            f"expense-line:{payload.payee.strip().lower()}:{payload.category}:"
+            f"{clean_reference.lower()}:{payload.invoice_line_ref.lower()}",
+        )
+        existing_line = db.scalar(
+            select(BusinessExpense).where(
+                func.lower(func.btrim(BusinessExpense.payee)) == payload.payee.strip().lower(),
+                BusinessExpense.category == payload.category,
+                BusinessExpense.reference.is_not(None),
+                func.lower(func.btrim(BusinessExpense.reference)) == clean_reference.lower(),
+                BusinessExpense.invoice_line_ref.is_not(None),
+                func.lower(func.btrim(BusinessExpense.invoice_line_ref)) == payload.invoice_line_ref.lower(),
+            )
+        )
+        if existing_line is not None:
+            same_business = (
+                existing_line.amount_minor == payload.amount_minor
+                and existing_line.incurred_date == payload.incurred_date
+                and existing_line.paid_date == payload.paid_date
+                and existing_line.payment_method == payload.payment_method
+                and existing_line.linked_shipment_id == payload.linked_shipment_id
+                and existing_line.linked_return_id == payload.linked_return_id
+                and existing_line.linked_courier_settlement_id == payload.linked_courier_settlement_id
+                and (existing_line.notes or None) == (payload.notes or None)
+            )
+            if same_business:
+                return existing_line
+            raise ExpenseCommandConflict("This invoice line expense already exists with different details.")
     # Validate linked entities if provided
     if payload.linked_shipment_id:
         shipment = db.scalar(select(Shipment).where(Shipment.id == payload.linked_shipment_id).with_for_update())
@@ -98,7 +136,8 @@ def create_business_expense(
         incurred_date=payload.incurred_date,
         paid_date=payload.paid_date,
         payee=payload.payee,
-        reference=payload.reference,
+        reference=clean_reference,
+        invoice_line_ref=payload.invoice_line_ref,
         payment_method=payload.payment_method,
         linked_shipment_id=payload.linked_shipment_id,
         linked_return_id=payload.linked_return_id,
@@ -109,7 +148,10 @@ def create_business_expense(
         updated_at=_utcnow(),
     )
     db.add(expense)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as error:
+        raise ExpenseCommandConflict("This invoice line expense or key already exists.") from error
     return expense
 
 

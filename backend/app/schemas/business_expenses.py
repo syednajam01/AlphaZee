@@ -13,6 +13,7 @@ from app.models.business_expenses import (
     ALLOWED_EXPENSE_CATEGORIES,
     ALLOWED_EXPENSE_PAYMENT_METHODS,
 )
+from app.schemas.supplier_finance import normalize_invoice_line_ref
 
 
 class BusinessExpenseCreate(BaseModel):
@@ -23,6 +24,7 @@ class BusinessExpenseCreate(BaseModel):
     paid_date: date | None = Field(None, description="Date expense was paid (null if accrued/unpaid)")
     payee: str = Field(..., min_length=1, max_length=160, description="Name of vendor, supplier, or service provider paid")
     reference: str | None = Field(None, max_length=120, description="Invoice, receipt, or bank transfer reference")
+    invoice_line_ref: str | None = Field(None, max_length=80, description="Unique line identifier within an invoice")
     payment_method: str = Field("bank_transfer", description="Payment method: cash, bank_transfer, courier_deduction, credit_card, other")
     linked_shipment_id: uuid.UUID | None = Field(None, description="Optional link to shipment for delivery/RTO transport")
     linked_return_id: uuid.UUID | None = Field(None, description="Optional link to customer return for return transport")
@@ -52,6 +54,11 @@ class BusinessExpenseCreate(BaseModel):
         if not clean:
             raise ValueError("Payee cannot be blank.")
         return clean
+
+    @field_validator("invoice_line_ref", mode="before")
+    @classmethod
+    def validate_invoice_line_ref(cls, v: str | None) -> str | None:
+        return normalize_invoice_line_ref(v)
 
 
 class BusinessExpenseUpdate(BaseModel):
@@ -96,6 +103,7 @@ class BusinessExpenseResponse(BaseModel):
     paid_date: date | None
     payee: str
     reference: str | None
+    invoice_line_ref: str | None = None
     payment_method: str
     linked_shipment_id: uuid.UUID | None
     linked_return_id: uuid.UUID | None
