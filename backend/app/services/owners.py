@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.models.auth import OwnerCredential, OwnerSession
 from app.models.suppliers import UserAccount
+from app.services import cache
 from app.services.passwords import hash_password
 from app.services.session_store import utcnow
 
@@ -21,6 +22,7 @@ def provision_owner(db: Session, username: str, password: str, *, reset_password
         owner.password_hash = password_hash
         db.get(UserAccount, owner.user_id).auth_subject = subject
         db.execute(update(OwnerSession).where(OwnerSession.user_id == owner.user_id).values(revoked_at=utcnow()))
+        cache.mark_epoch_dirty(db, f'owner_rev:{owner.user_id}')
     else:
         user = UserAccount(auth_subject=subject, display_name=username, is_active=True)
         db.add(user)

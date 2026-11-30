@@ -8,9 +8,10 @@ from app.database import get_db
 from app.dependencies.auth import OwnerPrincipal, cookie_name, require_owner_session, require_trusted_origin
 from app.models.auth import OwnerCredential
 from app.models.suppliers import UserAccount
+from app.services import cache
 from app.services.passwords import DUMMY_HASH, verify_password_bounded
 from app.services.client_address import client_address
-from app.services.session_store import consume_login_attempt, csrf_token, issue_session, utcnow
+from app.services.session_store import consume_login_attempt, csrf_token, issue_session, token_hash, utcnow
 
 router = APIRouter(prefix='/auth', tags=['Owner Sessions'])
 
@@ -79,6 +80,10 @@ def current_session(principal: OwnerPrincipal = Depends(require_owner_session)):
 @router.post('/logout')
 def logout(response: Response, principal: OwnerPrincipal = Depends(require_owner_session), db: Session = Depends(get_db)):
     principal.session.revoked_at = utcnow()
+    if cache.cache_enabled():
+        cache.mark_key_delete_after_commit(
+            db, cache.owner_session_key(cache.db_scope(db), token_hash(principal.token))
+        )
     db.commit()
     response.delete_cookie(cookie_name(), path='/', secure=settings.is_production, httponly=True, samesite='strict')
     return {'logged_out': True}

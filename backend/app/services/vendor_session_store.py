@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.vendor_portal import VendorLoginBucket, VendorSession, VendorUser
+from app.services import cache
 
 
 def utcnow() -> datetime:
@@ -27,6 +28,19 @@ def csrf_token(token: str) -> str:
 
 def consume_vendor_login_attempt(db: Session, username: str, client_address: str) -> bool:
     """Multi-process rate-limiting for vendor login attempts."""
+    if cache.cache_enabled():
+        scope_prefix = cache.db_scope(db)
+        redis_ok = True
+        for bucket_scope, limit in [(f"vendor_ip:{client_address}", 20), (f"vendor_account:{username.lower().strip()}", 5)]:
+            count = cache.incr_with_ttl(f"az:rl:{scope_prefix}:vendor:{token_hash(bucket_scope)}", 900)
+            if count is None:
+                redis_ok = False
+                break
+            if count > limit:
+                return True
+        if redis_ok:
+            return False
+
     now = utcnow()
     cutoff = now - timedelta(minutes=15)
     db.execute(delete(VendorLoginBucket).where(VendorLoginBucket.window_started_at < now - timedelta(days=1)))

@@ -119,6 +119,7 @@ from app.services.shipments import (
     reconcile_legacy_stock,
 )
 from app.dependencies.auth import OwnerPrincipal, require_owner_session
+from app.services import cache
 from app.services.order_access import issue_access, revoke_order_access
 
 router = APIRouter(
@@ -664,6 +665,16 @@ def inspect_rto_endpoint(
     summary="Get high-level business metrics for owner dashboard",
 )
 def get_admin_overview(db: Session = Depends(get_db)) -> AdminOverviewMetricsResponse:
+    cache_key: str | None = None
+    if cache.cache_enabled():
+        cache_key = cache.admin_overview_key(cache.db_scope(db))
+        cached = cache.get_json(cache_key)
+        if isinstance(cached, dict):
+            try:
+                return AdminOverviewMetricsResponse.model_validate(cached)
+            except Exception:
+                pass
+
     # A bank prepayment is cash, not a delivered sale. Keep the legacy field name
     # for API compatibility while showing the delivered-sales definition.
     financial = get_financial_summary(db)
@@ -696,7 +707,7 @@ def get_admin_overview(db: Session = Depends(get_db)) -> AdminOverviewMetricsRes
         else f"PKR {gross_rev_minor / 100:,.2f}"
     )
 
-    return AdminOverviewMetricsResponse(
+    result = AdminOverviewMetricsResponse(
         gross_revenue_minor=gross_rev_minor,
         formatted_gross_revenue=formatted_rev,
         total_orders=total_orders,
@@ -710,6 +721,9 @@ def get_admin_overview(db: Session = Depends(get_db)) -> AdminOverviewMetricsRes
         refund_outstanding_minor=financial['refund_outstanding_minor'],
         estimated_contribution_minor=financial['gross_profit_minor'],
     )
+    if cache_key is not None:
+        cache.set_json(cache_key, result.model_dump(mode="json"), 15)
+    return result
 
 
 @router.get(

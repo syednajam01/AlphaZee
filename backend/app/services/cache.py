@@ -247,6 +247,17 @@ _STOCK_TABLES = frozenset({
     "vendor_stock_shortages",
 })
 _SETTINGS_TABLES = frozenset({"store_settings"})
+_OVERVIEW_TABLES = frozenset({
+    "orders",
+    "order_returns",
+    "shipments",
+    "refund_executions",
+    "courier_settlement_entries",
+    "inventory_balances",
+    "stock_reservations",
+    "supplier_variants",
+    "business_expenses",
+})
 
 
 def db_scope(db: Session) -> str:
@@ -261,6 +272,14 @@ def epoch_key(scope: str, name: str) -> str:
     return f"az:ep:{scope}:{name}"
 
 
+def owner_session_key(scope: str, token_h: str) -> str:
+    return f"az:v1:{scope}:osess:{token_h}"
+
+
+def admin_overview_key(scope: str) -> str:
+    return f"az:v1:{scope}:admin:overview"
+
+
 def get_epochs_for_scope(scope: str, *names: str) -> tuple[str, ...]:
     if not names:
         return ()
@@ -269,8 +288,9 @@ def get_epochs_for_scope(scope: str, *names: str) -> tuple[str, ...]:
 
 
 def bump_epochs_for_scope(scope: str, *names: str, media_ids: list[str] | set[str] | None = None,
-                          media_root_digest: str | None = None) -> None:
-    if not names and not media_ids:
+                          media_root_digest: str | None = None,
+                          delete_raw_keys: list[str] | set[str] | None = None) -> None:
+    if not names and not media_ids and not delete_raw_keys:
         return
     client = _get_client()
     if client is None:
@@ -279,10 +299,15 @@ def bump_epochs_for_scope(scope: str, *names: str, media_ids: list[str] | set[st
         pipe = client.pipeline(transaction=False)
         for name in sorted(set(names)):
             pipe.incr(epoch_key(scope, name))
+        keys_to_delete: list[str] = []
         if media_ids and media_root_digest:
-            keys = [f"az:v1:{scope}:media:{media_root_digest}:{mid}" for mid in sorted(set(media_ids)) if mid]
-            if keys:
-                pipe.delete(*keys)
+            keys_to_delete.extend(
+                f"az:v1:{scope}:media:{media_root_digest}:{mid}" for mid in sorted(set(media_ids)) if mid
+            )
+        if delete_raw_keys:
+            keys_to_delete.extend(sorted(set(k for k in delete_raw_keys if k)))
+        if keys_to_delete:
+            pipe.delete(*keys_to_delete)
         pipe.execute()
     except Exception as exc:
         _record_failure("bump_epochs", exc)
@@ -304,6 +329,22 @@ def mark_epoch_dirty(db: Session, *names: str, media_ids: list[str] | set[str] |
             pass
 
 
+def mark_key_delete_after_commit(db: Session, *keys: str) -> None:
+    """Queue explicit Redis key deletions to execute after this SQLAlchemy session commits."""
+    if not cache_enabled():
+        return
+    filtered = [k for k in keys if k]
+    if not filtered:
+        return
+    deletes: set[str] = db.info.setdefault("_redis_key_deletes", set())
+    deletes.update(filtered)
+    if "_redis_cache_scope" not in db.info:
+        try:
+            db.info["_redis_cache_scope"] = db_scope(db)
+        except Exception:
+            pass
+
+
 def _media_root_digest() -> str:
     root = str(settings.catalog_media_root.expanduser().resolve())
     return hashlib.sha256(root.encode("utf-8")).hexdigest()[:8]
@@ -315,6 +356,18 @@ def _track_epoch_tables_on_flush(session: Session, flush_context: Any) -> None:
         return
     bumps: set[str] | None = None
     media_ids: set[str] | None = None
+    key_deletes: set[str] | None = None
+    scope: str | None = session.info.get("_redis_cache_scope")
+
+    def ensure_scope() -> str | None:
+        nonlocal scope
+        if scope is None:
+            try:
+                scope = db_scope(session)
+                session.info["_redis_cache_scope"] = scope
+            except Exception:
+                return None
+        return scope
 
     for obj in (*session.new, *session.dirty, *session.deleted):
         table = getattr(obj, "__tablename__", None)
@@ -336,20 +389,38 @@ def _track_epoch_tables_on_flush(session: Session, flush_context: Any) -> None:
             if bumps is None:
                 bumps = session.info.setdefault("_redis_epoch_bumps", set())
             bumps.add("set")
+        if table in _OVERVIEW_TABLES:
+            sc = ensure_scope()
+            if sc is not None:
+                if key_deletes is None:
+                    key_deletes = session.info.setdefault("_redis_key_deletes", set())
+                key_deletes.add(admin_overview_key(sc))
+        if table == "owner_sessions" and obj not in session.new and getattr(obj, "token_hash", None):
+            sc = ensure_scope()
+            if sc is not None:
+                if key_deletes is None:
+                    key_deletes = session.info.setdefault("_redis_key_deletes", set())
+                key_deletes.add(owner_session_key(sc, str(obj.token_hash)))
+        if table == "owner_credentials" and obj not in session.new and getattr(obj, "user_id", None):
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add(f"owner_rev:{obj.user_id}")
+        if table == "user_accounts" and obj not in session.new and getattr(obj, "id", None):
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add(f"owner_rev:{obj.id}")
 
-    if (bumps or media_ids) and "_redis_cache_scope" not in session.info:
-        try:
-            session.info["_redis_cache_scope"] = db_scope(session)
-        except Exception:
-            pass
+    if (bumps or media_ids or key_deletes) and "_redis_cache_scope" not in session.info:
+        ensure_scope()
 
 
 @event.listens_for(Session, "after_commit")
 def _bump_epochs_after_commit(session: Session) -> None:
     bumps: set[str] | None = session.info.pop("_redis_epoch_bumps", None)
     media_ids: set[str] | None = session.info.pop("_redis_media_evicts", None)
+    key_deletes: set[str] | None = session.info.pop("_redis_key_deletes", None)
     scope = session.info.pop("_redis_cache_scope", None)
-    if not bumps and not media_ids:
+    if not bumps and not media_ids and not key_deletes:
         return
     if not cache_enabled():
         return
@@ -363,6 +434,7 @@ def _bump_epochs_after_commit(session: Session) -> None:
         *(bumps or ()),
         media_ids=media_ids,
         media_root_digest=_media_root_digest() if media_ids else None,
+        delete_raw_keys=key_deletes,
     )
 
 
@@ -370,5 +442,6 @@ def _bump_epochs_after_commit(session: Session) -> None:
 def _discard_epochs_after_rollback(session: Session) -> None:
     session.info.pop("_redis_epoch_bumps", None)
     session.info.pop("_redis_media_evicts", None)
+    session.info.pop("_redis_key_deletes", None)
     session.info.pop("_redis_cache_scope", None)
 
