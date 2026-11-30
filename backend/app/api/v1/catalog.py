@@ -15,12 +15,13 @@ from __future__ import annotations
 import hashlib
 from typing import Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import TypeAdapter
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.services import cache
+from app.services.http_cache import etag_matches
 from app.queries.catalog import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -53,7 +54,7 @@ def uncached_catalog(response: Response):
     response.headers['Cache-Control'] = 'no-store'
 
 
-router = APIRouter(tags=["catalog"], dependencies=[Depends(uncached_catalog)])
+router = APIRouter(tags=["catalog"])
 
 _COLLECTIONS_CACHE_TTL = 60
 _PRODUCTS_CACHE_TTL = 45
@@ -64,26 +65,43 @@ _HERO_PRODUCTS_ADAPTER = TypeAdapter(list[HeroProductSchema])
 _HERO_SLIDES_ADAPTER = TypeAdapter(list[HeroSlidePublicSchema])
 
 
+def _public_json_http_response(
+    request: Request,
+    raw: bytes,
+    *,
+    max_age: int = 15,
+    stale_while_revalidate: int = 60,
+) -> Response:
+    etag = f'"{hashlib.sha256(raw).hexdigest()[:20]}"'
+    headers = {
+        "Cache-Control": f"public, max-age={max_age}, stale-while-revalidate={stale_while_revalidate}",
+        "ETag": etag,
+    }
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
 def _cached_public_json(
     *,
+    request: Request,
     db: Session,
-    response: Response,
     key_fn: Callable[[str], str],
     ttl_seconds: int,
     compute_fn: Callable[[], object],
     dump_fn: Callable[[object], bytes],
 ):
-    if not cache.cache_enabled():
-        return compute_fn()
-    scope = cache.db_scope(db)
-    key = key_fn(scope)
-    raw = cache.get_bytes(key)
-    if raw is not None:
-        return Response(content=raw, media_type="application/json", headers=dict(response.headers))
-    result = compute_fn()
-    encoded = dump_fn(result)
-    cache.set_bytes(key, encoded, ttl_seconds)
-    return Response(content=encoded, media_type="application/json", headers=dict(response.headers))
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        key = key_fn(scope)
+        raw = cache.get_bytes(key)
+        if raw is None:
+            result = compute_fn()
+            raw = dump_fn(result)
+            cache.set_bytes(key, raw, ttl_seconds)
+    else:
+        raw = dump_fn(compute_fn())
+    return _public_json_http_response(request, raw)
 
 
 def purchase_state(product, availability):
@@ -201,7 +219,7 @@ def _build_product_detail(product, db=None) -> ProductDetailSchema:
         "Inactive collections are excluded."
     ),
 )
-def list_collections(response: Response, db: Session = Depends(get_db)):
+def list_collections(request: Request, db: Session = Depends(get_db)):
     def compute() -> CollectionListResponse:
         from sqlalchemy import func, select
         from app.models.catalog import ProductCollection, Product
@@ -236,8 +254,8 @@ def list_collections(response: Response, db: Session = Depends(get_db)):
         )
 
     return _cached_public_json(
+        request=request,
         db=db,
-        response=response,
         key_fn=lambda scope: f"az:v1:{scope}:cols:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
         ttl_seconds=_COLLECTIONS_CACHE_TTL,
         compute_fn=compute,
@@ -260,7 +278,7 @@ def list_collections(response: Response, db: Session = Depends(get_db)):
     ),
 )
 def list_products(
-    response: Response,
+    request: Request,
     db: Session = Depends(get_db),
     collection_id: Optional[str] = Query(
         default=None,
@@ -294,8 +312,8 @@ def list_products(
         return f"az:v1:{scope}:prods:{cat_ep}:{stock_ep}:{col_digest}:{page}:{page_size}"
 
     return _cached_public_json(
+        request=request,
         db=db,
-        response=response,
         key_fn=key_fn,
         ttl_seconds=_PRODUCTS_CACHE_TTL,
         compute_fn=compute,
@@ -313,7 +331,7 @@ def list_products(
         "The frontend must handle the empty-hero case gracefully."
     ),
 )
-def list_hero_products(response: Response, db: Session = Depends(get_db)):
+def list_hero_products(request: Request, db: Session = Depends(get_db)):
     def compute() -> list[HeroProductSchema]:
         slides = get_active_hero_slides(db)
         if slides:
@@ -356,8 +374,8 @@ def list_hero_products(response: Response, db: Session = Depends(get_db)):
         return f"az:v1:{scope}:hero_prods:{cat_ep}:{stock_ep}"
 
     return _cached_public_json(
+        request=request,
         db=db,
-        response=response,
         key_fn=key_fn,
         ttl_seconds=_HERO_CACHE_TTL,
         compute_fn=compute,
@@ -402,10 +420,10 @@ def list_hero_slides(db: Session = Depends(get_db)) -> list[HeroSlidePublicSchem
     summary="List active hero slides",
     description="Returns active homepage hero playlist slides ordered by display_order.",
 )
-def hero_slides_endpoint(response: Response, db: Session = Depends(get_db)):
+def hero_slides_endpoint(request: Request, db: Session = Depends(get_db)):
     return _cached_public_json(
+        request=request,
         db=db,
-        response=response,
         key_fn=lambda scope: f"az:v1:{scope}:hero_slides:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
         ttl_seconds=_HERO_CACHE_TTL,
         compute_fn=lambda: list_hero_slides(db),
@@ -413,7 +431,7 @@ def hero_slides_endpoint(response: Response, db: Session = Depends(get_db)):
     )
 
 
-@router.get('/catalog/products/{product_id}', response_model=ProductDetailSchema)
+@router.get('/catalog/products/{product_id}', response_model=ProductDetailSchema, dependencies=[Depends(uncached_catalog)])
 def product_by_identity(product_id: str, db: Session = Depends(get_db)):
     product = get_product_by_id(db, product_id)
     if product is None:
@@ -434,7 +452,7 @@ def product_by_identity(product_id: str, db: Session = Depends(get_db)):
         404: {"description": "Product not found or inactive."},
     },
 )
-def get_product(slug: str, response: Response, db: Session = Depends(get_db)):
+def get_product(slug: str, request: Request, db: Session = Depends(get_db)):
     slug_digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:24]
 
     def compute() -> ProductDetailSchema:
@@ -448,8 +466,8 @@ def get_product(slug: str, response: Response, db: Session = Depends(get_db)):
         return f"az:v1:{scope}:prod:{cat_ep}:{stock_ep}:{slug_digest}"
 
     return _cached_public_json(
+        request=request,
         db=db,
-        response=response,
         key_fn=key_fn,
         ttl_seconds=_PRODUCT_DETAIL_CACHE_TTL,
         compute_fn=compute,

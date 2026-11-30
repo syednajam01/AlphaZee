@@ -67,7 +67,7 @@ def test_catalog_and_stock_epoch_invalidation_with_query_counts(client, db_sessi
             # 1. Cold requests populate Redis; repeat requests hit zero PG queries.
             r1 = client.get("/api/v1/collections")
             assert r1.status_code == 200
-            assert r1.headers.get("Cache-Control") == "no-store"
+            assert "max-age=15" in (r1.headers.get("Cache-Control") or "")
             assert len(queries) > 0
 
             queries.clear()

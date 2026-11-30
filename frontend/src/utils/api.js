@@ -200,7 +200,7 @@ export function updateOwnerMediaFraming(id, payload) { return ownerCatalogWrite(
 export function deleteOwnerMedia(id, expectedVersion) { return ownerCatalogWrite(`/admin/media/${encodeURIComponent(id)}/delete`, { expected_version: expectedVersion }); }
 
 export function fetchHeroSlides({ signal = null } = {}) {
-  return request('/hero/slides', { cache: 'no-store', signal: signal || undefined });
+  return request('/hero/slides', signal ? { signal } : {});
 }
 export function fetchAdminHeroSlides() { return request('/admin/media/hero/slides'); }
 export function createAdminHeroSlide(payload) { return ownerCatalogWrite('/admin/media/hero/slides', payload); }
@@ -320,12 +320,19 @@ export function uploadOwnerMedia(file, { signal, onProgress } = {}) {
   return request('/admin/media', { method: 'POST', body, signal });
 }
 
+let pendingCollectionsRequest = null;
+
 /**
  * Fetch all active collections ordered by display_order.
+ * Coalesces simultaneous initial boot callers into a single request while letting browser HTTP cache handle freshness.
  * @returns {Promise<{ collections: Array, total: number }>}
  */
 export async function fetchCollections() {
-  return request('/collections', { cache: 'no-store' });
+  if (pendingCollectionsRequest) return pendingCollectionsRequest;
+  pendingCollectionsRequest = request('/collections').finally(() => {
+    pendingCollectionsRequest = null;
+  });
+  return pendingCollectionsRequest;
 }
 
 export async function fetchStorefrontCapabilities() {
@@ -348,7 +355,7 @@ export async function fetchProducts({ collectionId = null, page = 1, pageSize = 
   }
   query.set('page', String(page));
   query.set('page_size', String(pageSize));
-  return request(`/products?${query.toString()}`, { cache: 'no-store', signal: signal || undefined });
+  return request(`/products?${query.toString()}`, signal ? { signal } : {});
 }
 
 /**
@@ -356,7 +363,7 @@ export async function fetchProducts({ collectionId = null, page = 1, pageSize = 
  * @returns {Promise<Array>}
  */
 export async function fetchHeroProducts({ signal = null } = {}) {
-  return request('/products/hero', { cache: 'no-store', signal: signal || undefined });
+  return request('/products/hero', signal ? { signal } : {});
 }
 
 /**
@@ -367,7 +374,7 @@ export async function fetchHeroProducts({ signal = null } = {}) {
  * @returns {Promise<Object>}
  */
 export async function fetchProductBySlug(slug, { signal = null } = {}) {
-  return request(`/products/${encodeURIComponent(slug)}`, { cache: 'no-store', signal: signal || undefined });
+  return request(`/products/${encodeURIComponent(slug)}`, signal ? { signal } : {});
 }
 
 export function fetchProductById(id, { signal = null } = {}) {
@@ -1469,11 +1476,18 @@ export async function resolveShortage(shortageId, body) {
 
 // ── VF6: Store Settings & Owner Preferences ──────────────────────────────────
 
+let pendingPublicSettingsRequest = null;
+
 /**
  * Fetch public store settings (branding, announcement bar, published policies, theme tokens).
+ * Coalesces simultaneous boot callers into a single request while HTTP cache governs freshness.
  */
 export async function fetchPublicStoreSettings() {
-  return request('/store/settings');
+  if (pendingPublicSettingsRequest) return pendingPublicSettingsRequest;
+  pendingPublicSettingsRequest = request('/store/settings').finally(() => {
+    pendingPublicSettingsRequest = null;
+  });
+  return pendingPublicSettingsRequest;
 }
 
 /**

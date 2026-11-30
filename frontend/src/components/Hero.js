@@ -1,6 +1,6 @@
 import { fetchHeroProducts, fetchHeroSlides, fetchProducts } from '../utils/api.js';
 import { formatDisplayPrice } from '../utils/money.js';
-import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
+import { escapeHtml, sanitizeMediaUrl, toVariantUrl } from '../utils/dom.js';
 
 function playbackIcon(paused) {
   return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${paused ? '<path d="m9 5 10 7-10 7z"/>' : '<path d="M8 5v14M16 5v14"/>'}</svg>`;
@@ -167,7 +167,7 @@ export function createHero(onProductClick) {
         const video = document.createElement('video');
         video.className = `hero-bg-media hero-video-media hero-bg-video ${index === 0 ? 'is-active' : ''}`;
         video.style.cssText = focalCss;
-        if (posterUrl) video.poster = posterUrl;
+        if (posterUrl) video.poster = toVariantUrl(posterUrl, 'stage');
         video.muted = true;
         video.defaultMuted = true;
         video.playsInline = true;
@@ -214,7 +214,7 @@ export function createHero(onProductClick) {
         const img = document.createElement('img');
         img.className = `hero-bg-media ${index === 0 ? 'is-active' : ''}`;
         img.style.cssText = focalCss;
-        img.src = imageUrl;
+        img.src = toVariantUrl(imageUrl, 'stage');
         img.alt = item.title || 'AlphaZee featured piece';
         img.loading = 'eager';
         img.decoding = 'async';
@@ -299,7 +299,7 @@ export function createHero(onProductClick) {
 
       const img = document.createElement('img');
       img.className = 'hero-picture-img';
-      img.src = card.image_url;
+      img.src = toVariantUrl(card.image_url, 'card');
       img.alt = card.title || 'AlphaZee Featured Piece';
       img.loading = cIndex < 6 ? 'eager' : 'lazy';
 

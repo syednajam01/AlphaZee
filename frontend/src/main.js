@@ -1,4 +1,5 @@
 import './styles/main.css';
+import { initApp as initStorefrontApp } from './app.js';
 import { startStorefront } from './utils/startup.js';
 
 if (import.meta.env.VITE_CHECKOUT_LAB === 'true') {
@@ -32,5 +33,5 @@ startStorefront(() => {
   if (path === '/vendor' || path.startsWith('/vendor/')) {
     return import('./components/VendorPortal.js').then(module => ({ initApp: module.initVendorPortal }));
   }
-  return import('./app.js');
+  return Promise.resolve({ initApp: initStorefrontApp });
 });
