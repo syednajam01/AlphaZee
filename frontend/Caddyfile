@@ -19,6 +19,18 @@
 		}
 	}
 
+	handle /sitemap.xml {
+		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
+			header_up X-AlphaZee-Client-IP {http.request.remote.host}
+		}
+	}
+
+	handle /robots.txt {
+		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
+			header_up X-AlphaZee-Client-IP {http.request.remote.host}
+		}
+	}
+
 	handle /assets/* {
 		@current_asset file {
 			root {$ALPHAZEE_WEB_ROOT:/srv}
@@ -45,6 +57,10 @@
 
 	handle {
 		root * {$ALPHAZEE_WEB_ROOT:/srv}
+		@spa_shell {
+			not path /assets/* /images/* /favicon.svg /release.json /sitemap.xml /robots.txt
+		}
+		header @spa_shell Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

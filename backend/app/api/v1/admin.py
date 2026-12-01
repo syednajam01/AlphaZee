@@ -1622,4 +1622,27 @@ def record_refund_execution_endpoint(return_id: uuid.UUID, payload: RefundExecut
         raise HTTPException(409, 'Refund reference already recorded.') from error
 
 
+@router.get('/system/health', summary='Owner runtime, Redis, DB pool, and funnel diagnostics')
+def get_system_health(response: Response) -> dict:
+    from app.database import engine
+    from app.request_context import get_runtime_telemetry
+
+    response.headers['Cache-Control'] = 'no-store'
+    pool = getattr(engine, 'pool', None)
+    pool_info: dict[str, int] = {}
+    for metric, attr in (('size', 'size'), ('checkedin', 'checkedin'), ('checkedout', 'checkedout'), ('overflow', 'overflow')):
+        fn = getattr(pool, attr, None)
+        if callable(fn):
+            try:
+                pool_info[metric] = int(fn())
+            except Exception:
+                pass
+    return {
+        'redis_health': cache.redis_health(),
+        'runtime': get_runtime_telemetry(),
+        'database_pool': pool_info,
+        'funnel_today': cache.get_funnel_counters_today(),
+    }
+
+
 

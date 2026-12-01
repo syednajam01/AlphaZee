@@ -10,6 +10,7 @@ Design invariants:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -444,4 +445,36 @@ def _discard_epochs_after_rollback(session: Session) -> None:
     session.info.pop("_redis_media_evicts", None)
     session.info.pop("_redis_key_deletes", None)
     session.info.pop("_redis_cache_scope", None)
+
+
+_FUNNEL_EVENTS = (
+    "checkout_started",
+    "cart_quote_requested",
+    "checkout_succeeded",
+    "checkout_validation_failed",
+)
+
+
+def increment_funnel_counter(event_name: str) -> None:
+    """Record a non-PII daily aggregate storefront funnel count in Redis."""
+    if event_name not in _FUNNEL_EVENTS or not cache_enabled():
+        return
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    incr_with_ttl(f"az:metrics:day:{day}:{event_name}", 7 * 86400)
+
+
+def get_funnel_counters_today() -> dict[str, int]:
+    """Return today's non-PII storefront funnel counts (all zeros if unavailable)."""
+    if not cache_enabled():
+        return {name: 0 for name in _FUNNEL_EVENTS}
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    keys = [f"az:metrics:day:{day}:{name}" for name in _FUNNEL_EVENTS]
+    values = mget_str(keys)
+    result: dict[str, int] = {}
+    for name, raw in zip(_FUNNEL_EVENTS, values):
+        try:
+            result[name] = int(raw) if raw is not None else 0
+        except ValueError:
+            result[name] = 0
+    return result
 

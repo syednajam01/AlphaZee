@@ -30,6 +30,7 @@ from app.services.checkout_attempts import (
 )
 from app.models.orders import Order, PaymentReceipt
 from app.config import settings
+from app.services import cache
 from app.services.payment_evidence import (
     payment_evidence_response, store_payment_evidence, validate_payment_evidence,
 )
@@ -98,11 +99,14 @@ def checkout_quote(payload: CheckoutQuoteRequest, db: Session = Depends(get_db))
                 'shipping_rule': rule}
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    finally:
+        cache.increment_funnel_counter("cart_quote_requested")
 
 
 @router.get('/checkout-session', dependencies=[Depends(require_checkout_enabled)])
 def start_checkout_session(request: Request, response: Response):
     response.headers['Cache-Control'] = 'no-store'
+    cache.increment_funnel_counter("checkout_started")
     return mint_checkout_session(request, response)
 
 
@@ -281,17 +285,21 @@ def create_customer_order(
                                   'message': 'This checkout attempt has ended. Start a new order.'}) from err
     except InsufficientStockError as err:
         db.rollback()
+        cache.increment_funnel_counter("checkout_validation_failed")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={'code': 'insufficient_stock', 'message': f'Unable to place order: {err}'},
         ) from err
     except ValueError as err:
         db.rollback()
+        cache.increment_funnel_counter("checkout_validation_failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(err),
         ) from err
 
+    if created:
+        cache.increment_funnel_counter("checkout_succeeded")
     set_order_session_cookie(response, session_token)
     return OrderCreateResponseSchema(
         **_order_to_response(order, newly_created=created).model_dump(),
