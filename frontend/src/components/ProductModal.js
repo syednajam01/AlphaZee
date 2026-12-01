@@ -7,6 +7,7 @@ import { variantImage } from '../utils/productMedia.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
+import { flyToCart } from '../utils/flyToCart.js';
 
 export function createProductModal(onAddedToCart) {
   const modalContainer = document.createElement('div');
@@ -212,15 +213,21 @@ export function createProductModal(onAddedToCart) {
     });
 
     // Add to cart click handling
-    body.querySelector('#btn-modal-add-to-cart')?.addEventListener('click', () => {
+    const modalAddBtn = body.querySelector('#btn-modal-add-to-cart');
+    modalAddBtn?.addEventListener('click', () => {
       if (!activeVariant || !isAvailable || !hasValidPrice) return;
 
-      cart.addItem(
+      const resolvedImg = sanitizeMediaUrl(variantImage(currentProduct, activeVariant.id));
+      const sourceRect = typeof modalAddBtn.getBoundingClientRect === 'function'
+        ? modalAddBtn.getBoundingClientRect()
+        : null;
+
+      const added = cart.addItem(
         {
           product_id: currentProduct.id,
           slug: currentProduct.slug,
           title: currentProduct.title,
-          image_url: sanitizeMediaUrl(variantImage(currentProduct, activeVariant.id)),
+          image_url: resolvedImg,
           price_minor: activePriceMinor,
           variant_id: activeVariant.id,
           sku: activeVariant.sku,
@@ -232,6 +239,9 @@ export function createProductModal(onAddedToCart) {
       );
 
       close();
+      if (added) {
+        flyToCart({ sourceRect, imageUrl: resolvedImg });
+      }
       if (onAddedToCart) onAddedToCart();
     });
   }

@@ -4,6 +4,7 @@ import { capabilities } from '../utils/capabilities.js';
 import { fetchPublicStoreSettings } from '../utils/api.js';
 import { LOGO_ASSETS } from './BrandLogo.js';
 import { createHeaderScroll } from '../utils/headerScroll.js';
+import { FLY_LAND_EVENT, FLY_START_EVENT } from '../utils/flyToCart.js';
 
 const links = [['#featured', 'Shop'], ['#collections', 'Collections'], ['#track', 'Track Order'], ['#reassurance', 'About & Delivery'], ['#faq', 'FAQ']];
 function Icon({ type }) {
@@ -21,9 +22,14 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
   const [settings, setSettings] = useState(null);
   const [active, setActive] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [catching, setCatching] = useState(false);
   const panel = useRef(null), announcement = useRef(null);
   const controller = useRef(createHeaderScroll());
   const idleTimer = useRef(null);
+  const flyCollapseTimer = useRef(null);
+  const flyCatchTimer = useRef(null);
+  const flyActiveCount = useRef(0);
+  const flyWokenFromCompact = useRef(false);
   const modeRef = useRef(mode);
   const compact = mode === 'compact';
   const banner = settings?.announcement_banner_enabled !== false && settings?.announcement_banner_text;
@@ -98,11 +104,18 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
       }
     };
 
+    const clearFlyCollapseTimer = () => {
+      if (flyCollapseTimer.current) {
+        clearTimeout(flyCollapseTimer.current);
+        flyCollapseTimer.current = null;
+      }
+    };
+
     const scheduleIdleTimer = () => {
       clearIdleTimer();
       idleTimer.current = setTimeout(() => {
         idleTimer.current = null;
-        if (!locked()) {
+        if (!locked() && flyActiveCount.current === 0) {
           setMode('compact');
         }
       }, IDLE_TIMEOUT_MS);
@@ -110,6 +123,8 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
 
     const wakeAndSchedule = () => {
       syncPageScrolled();
+      flyWokenFromCompact.current = false;
+      clearFlyCollapseTimer();
       const nextMode = controller.current.reset(window.scrollY);
       setMode(nextMode);
       scheduleIdleTimer();
@@ -119,11 +134,58 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
       wakeAndSchedule();
     };
 
+    const onFlyStart = () => {
+      flyActiveCount.current += 1;
+      clearIdleTimer();
+      clearFlyCollapseTimer();
+      if (modeRef.current === 'compact') {
+        flyWokenFromCompact.current = true;
+        syncPageScrolled();
+        const nextMode = controller.current.reset(window.scrollY);
+        setMode(nextMode);
+      }
+    };
+
+    const onFlyLand = () => {
+      flyActiveCount.current = Math.max(0, flyActiveCount.current - 1);
+      if (flyCatchTimer.current) clearTimeout(flyCatchTimer.current);
+      setCatching(false);
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => setCatching(true));
+      } else {
+        setCatching(true);
+      }
+      flyCatchTimer.current = setTimeout(() => {
+        flyCatchTimer.current = null;
+        setCatching(false);
+      }, 500);
+
+      if (flyActiveCount.current === 0) {
+        if (flyWokenFromCompact.current) {
+          clearFlyCollapseTimer();
+          flyCollapseTimer.current = setTimeout(() => {
+            flyCollapseTimer.current = null;
+            const shouldCollapse = flyWokenFromCompact.current;
+            flyWokenFromCompact.current = false;
+            if (shouldCollapse && !locked() && flyActiveCount.current === 0) {
+              setMode('compact');
+            }
+          }, 850);
+        } else {
+          scheduleIdleTimer();
+        }
+      }
+    };
+
     const scroll = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         syncPageScrolled();
+        if (flyActiveCount.current > 0 || flyWokenFromCompact.current) {
+          if (window.scrollY <= 12) setMode('top');
+          return;
+        }
         const nextMode = controller.current.update(window.scrollY, document.documentElement.scrollHeight - window.innerHeight, locked());
         setMode(nextMode);
         if (nextMode === 'compact') {
@@ -150,7 +212,7 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
     };
 
     const onTouchEnd = () => {
-      if (!touchMoved && Math.abs(window.scrollY - touchStartScrollY) < 6) {
+      if (!touchMoved && Math.abs(window.scrollY - touchStartScrollY) < 6 && flyActiveCount.current === 0 && !flyWokenFromCompact.current) {
         wakeAndSchedule();
       }
     };
@@ -159,6 +221,7 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
       if (event.type === 'pointermove' || event.type === 'pointerdown') {
         if (event.pointerType && event.pointerType !== 'mouse') return;
       }
+      if (event.type === 'pointermove' && (flyActiveCount.current > 0 || flyWokenFromCompact.current)) return;
       wakeAndSchedule();
     };
 
@@ -182,7 +245,10 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
 
     overlays.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     host.addEventListener('focusin', reset);
+    host.addEventListener('pointerenter', reset);
     host.addEventListener('alphazee:header-route', route);
+    window.addEventListener(FLY_START_EVENT, onFlyStart);
+    window.addEventListener(FLY_LAND_EVENT, onFlyLand);
     window.addEventListener('scroll', scroll, { passive: true });
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -198,9 +264,14 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
     return () => {
       cancelAnimationFrame(frame);
       clearIdleTimer();
+      clearFlyCollapseTimer();
+      if (flyCatchTimer.current) clearTimeout(flyCatchTimer.current);
       overlays.disconnect();
       host.removeEventListener('focusin', reset);
+      host.removeEventListener('pointerenter', reset);
       host.removeEventListener('alphazee:header-route', route);
+      window.removeEventListener(FLY_START_EVENT, onFlyStart);
+      window.removeEventListener(FLY_LAND_EVENT, onFlyLand);
       window.removeEventListener('scroll', scroll);
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
@@ -279,7 +350,7 @@ export function StorefrontHeader({ host, onCart, onMenu, onCatalog, onTrack }) {
         </nav>
         <div className="header-actions">
           <button type="button" className="header-action-btn" id="btn-browse-catalog" aria-label="Browse catalog" title="Browse catalog" onClick={onCatalog}><Icon type="catalog"/></button>
-          <button type="button" className="header-action-btn" id="btn-cart" aria-label="Open shopping cart" onClick={onCart}><Icon type="cart"/><span className="cart-count-badge" id="header-cart-count" style={{ display: count ? 'flex' : 'none' }}>{count > 99 ? '99+' : count}</span></button>
+          <button type="button" className={`header-action-btn${catching ? ' is-catching' : ''}`} id="btn-cart" aria-label="Open shopping cart" onClick={onCart}><Icon type="cart"/><span className={`cart-count-badge${catching ? ' is-popping' : ''}`} id="header-cart-count" style={{ display: count ? 'flex' : 'none' }}>{count > 99 ? '99+' : count}</span></button>
           <button type="button" className="header-action-btn menu-toggle-btn" id="btn-mobile-menu" aria-label="Toggle mobile menu" aria-expanded={menuOpen} aria-controls="mobile-nav-drawer" onClick={onMenu}><Icon type="menu"/></button>
         </div>
       </div></div>

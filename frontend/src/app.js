@@ -44,9 +44,7 @@ export function initApp() {
     }
   );
   const mobileNav = createMobileNavDrawer();
-  const productModal = createProductModal(() => {
-    cartDrawer.open();
-  });
+  const productModal = createProductModal(() => {});
 
   // 2. Client-side Router State & Functions
   function parseRoute() {
@@ -126,7 +124,7 @@ export function initApp() {
   });
 
   const productPage = createProductPage({
-    onAddedToCart: () => cartDrawer.open(),
+    onAddedToCart: () => {},
     onNavigate: (url) => navigate(url),
   });
 

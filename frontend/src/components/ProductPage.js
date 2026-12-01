@@ -6,6 +6,7 @@ import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage, resolveDistinctHoverUrl } from '../utils/productMedia.js';
 import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
+import { flyToCart } from '../utils/flyToCart.js';
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
   const container = document.createElement('div');
@@ -493,7 +494,7 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
     });
   }
 
-  function handleAddToCart() {
+  function handleAddToCart(event) {
     const product = currentProduct;
     if (!product) return;
     const variants = product.variants || [];
@@ -518,7 +519,7 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
     const img = variantImage(currentProduct, active.id);
     const resolvedImageUrl = typeof img === 'string' ? img : (img?.url || currentProduct.image_url || '');
 
-    cart.addItem({
+    const added = cart.addItem({
       product_id: currentProduct.id,
       variant_id: active.id,
       title: currentProduct.title,
@@ -529,6 +530,11 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
       color: active.color,
       image_url: resolvedImageUrl,
     }, {}, quantity);
+
+    if (added) {
+      const sourceEl = event?.currentTarget || container.querySelector('#btn-add-to-cart');
+      flyToCart({ sourceEl, imageUrl: resolvedImageUrl });
+    }
 
     const desktopBtn = container.querySelector('#btn-add-to-cart');
     const mobileBtn = container.querySelector('#btn-mobile-add-to-cart');

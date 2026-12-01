@@ -394,3 +394,104 @@
   justify-content: space-between;
   align-items: center;
 }
+
+/* Fly-to-Navbar Add-to-Cart Layer & Catch Effects */
+.fly-to-cart-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: calc(var(--z-toast, 500) - 10);
+}
+
+.fly-to-cart-token {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: #FFFEFA;
+  border: 2px solid var(--color-accent, #145C44);
+  box-shadow: 0 12px 26px -4px rgba(20, 92, 68, 0.34), 0 4px 10px rgba(20, 35, 25, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.fly-to-cart-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  object-fit: cover;
+  display: block;
+}
+
+.fly-to-cart-bag-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-accent, #145C44);
+}
+
+.fly-to-cart-crest {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--color-accent, #145C44);
+  color: #FFFFFF;
+  border: 2px solid #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(20, 92, 68, 0.35);
+}
+
+@keyframes azBagCatchPop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.22); background-color: var(--color-accent-light, #E8F2EE); color: var(--color-accent, #145C44); }
+  70% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+
+@keyframes azBagCatchRing {
+  0% { transform: scale(0.75); opacity: 0.7; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+@keyframes azBadgePop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.38); }
+  100% { transform: scale(1); }
+}
+
+.header-action-btn.is-catching {
+  animation: azBagCatchPop 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.header-action-btn.is-catching::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  border: 2px solid var(--color-accent, #145C44);
+  pointer-events: none;
+  animation: azBagCatchRing 480ms ease-out forwards;
+}
+
+.cart-count-badge.is-popping {
+  animation: azBadgePop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-action-btn.is-catching,
+  .header-action-btn.is-catching::after,
+  .cart-count-badge.is-popping {
+    animation: none;
+  }
+}

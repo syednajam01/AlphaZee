@@ -84,8 +84,11 @@ test('offline storefront mounts, closed overlays are inert, and shell controls r
   document.getElementById('btn-modal-add-to-cart').click();
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(document.getElementById('product-modal').hidden, true);
-  assert.equal(document.getElementById('cart-drawer').hidden, false);
+  assert.equal(document.getElementById('cart-drawer').hidden, true, 'add-to-cart stays non-blocking on page');
+  assert.equal(document.body.style.overflow, '');
   assert.equal(cart.getState().items[0].variant_id, 1002);
+  document.getElementById('btn-cart').click();
+  assert.equal(document.getElementById('cart-drawer').hidden, false);
   document.querySelector('.btn-qty-inc').click();
   assert.equal(cart.getState().count, 2);
   document.querySelector('.btn-qty-dec').click();
