@@ -35,6 +35,8 @@ const product = {id:'sample-ci',slug:'sample-ci',title:'SAMPLE CI tee',descripti
       await page.getByRole('heading',{name:product.title,exact:true}).waitFor();
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow');
       await page.locator('#btn-add-to-cart').click();
+      await page.locator('#header-cart-count', {hasText: '1'}).waitFor();
+      await page.locator('#btn-cart').click();
       await page.locator('#cart-drawer.is-open').waitFor();
       assert((await page.locator('#cart-items-container').textContent()).includes(product.title));
       assert(await page.locator('#btn-checkout').isDisabled(),'Closed sample checkout must stay closed');
