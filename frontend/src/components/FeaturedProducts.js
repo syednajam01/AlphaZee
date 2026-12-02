@@ -2,7 +2,7 @@ import { fetchProducts, fetchCollections, fetchPublicStoreSettings } from '../ut
 import { formatDisplayPrice, extractPriceMinor } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountCardHoverMedia } from '../utils/productMedia.js';
-import { animateCatalogCards } from '../utils/catalogMotion.js';
+import { animateCatalogCards, observeAndAnimateCards } from '../utils/catalogMotion.js';
 
 export function createFeaturedProducts(onOpenProductModal, { preview = false, pageSize: customPageSize = null, onNavigate } = {}) {
   const section = document.createElement('section');
@@ -292,7 +292,11 @@ export function createFeaturedProducts(onOpenProductModal, { preview = false, pa
     if (countEl) {
       countEl.textContent = totalProducts > 0 ? `${products.length} of ${totalProducts}` : '';
     }
-    animateCatalogCards(grid.querySelectorAll('.product-card'), { startIndex: animateStartIndex });
+    if (preview && animateStartIndex === 0) {
+      observeAndAnimateCards(section, '.product-card');
+    } else {
+      animateCatalogCards(grid.querySelectorAll('.product-card'), { startIndex: animateStartIndex });
+    }
     animateStartIndex = 0;
   }
 

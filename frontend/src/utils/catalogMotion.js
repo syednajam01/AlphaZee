@@ -33,3 +33,44 @@ export function animateCatalogCards(cards, { startIndex = 0 } = {}) {
   });
 }
 
+/**
+ * Scroll-triggered bounded stagger reveal for Home page sections.
+ * Fires once when the section enters the viewport; falls back immediately when
+ * IntersectionObserver is unavailable or reduced-motion is enabled.
+ */
+export function observeAndAnimateCards(sectionEl, selector, opts = {}) {
+  if (!sectionEl) return;
+  const run = () => {
+    const cards = sectionEl.querySelectorAll(selector);
+    animateCatalogCards(cards, opts);
+  };
+
+  if (typeof window === 'undefined' || prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+    run();
+    return;
+  }
+
+  const rect = typeof sectionEl.getBoundingClientRect === 'function' ? sectionEl.getBoundingClientRect() : null;
+  if (rect && rect.top < (window.innerHeight || 900) * 0.92) {
+    run();
+    return;
+  }
+
+  let triggered = false;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (triggered) return;
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          triggered = true;
+          observer.disconnect();
+          run();
+          break;
+        }
+      }
+    },
+    { threshold: 0.1, rootMargin: '0px 0px -32px 0px' }
+  );
+  observer.observe(sectionEl);
+}
+

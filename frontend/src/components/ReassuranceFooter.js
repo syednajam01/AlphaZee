@@ -2,6 +2,7 @@ import { storeConfig } from '../data/store-config.js';
 import { createBrandLogo } from './BrandLogo.js';
 import { getStorefrontTheme, subscribeStorefrontTheme, toggleStorefrontTheme } from '../utils/theme.js';
 import { fetchPublicStoreSettings } from '../utils/api.js';
+import { observeAndAnimateCards } from '../utils/catalogMotion.js';
 
 function escapeHtml(str) {
   if (!str) return '';
@@ -169,6 +170,11 @@ export function createReassuranceAndFooter() {
 
   // Bind initial static accordions
   bindAccordion(wrapper);
+
+  const reassuranceStrip = wrapper.querySelector('.reassurance-strip');
+  if (reassuranceStrip) {
+    observeAndAnimateCards(reassuranceStrip, '.reassurance-item');
+  }
 
   const footerThemeBtn = wrapper.querySelector('#footer-theme-toggle');
   if (footerThemeBtn) {

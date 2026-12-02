@@ -30,6 +30,7 @@
   --card-hover-border: rgba(239, 236, 230, 0.20);
   --btn-secondary-hover-bg: #2E2C28;
   --btn-secondary-hover-border: rgba(239, 236, 230, 0.18);
+  --reassurance-bg: #191815;
   --font-weight-bold: 500;
   --font-weight-semibold: 500;
   --radius-btn: 8px;
@@ -70,6 +71,7 @@ html[data-storefront-theme="light"] .storefront {
   --card-hover-border: rgba(31, 34, 30, 0.22);
   --btn-secondary-hover-bg: #EAE8E0;
   --btn-secondary-hover-border: rgba(31, 34, 30, 0.22);
+  --reassurance-bg: #F2F1EB;
 }
 .storefront .site-header { background: transparent; box-shadow: none; color: var(--color-text); }
 .storefront .nav-link { font-size: 13px; font-weight: 500; letter-spacing: 0; }
@@ -435,7 +437,7 @@ html[data-storefront-theme="light"] .storefront {
 .storefront .product-related-card:hover .product-related-img-primary:not(.has-hover) { transform: scale(1.04); }
 .storefront .product-related-card:hover .product-related-img-primary.has-hover { opacity: 0; transform: none; }
 .storefront .product-related-card:hover .product-related-img-hover { opacity: 1; transform: none; }
-.storefront .reassurance-strip { background: #191815; border-block: 1px solid var(--color-border-subtle); }
+.storefront .reassurance-strip { background: var(--reassurance-bg); border-block: 1px solid var(--color-border-subtle); }
 .storefront .reassurance-icon { background: transparent; border: 0; box-shadow: none; color: var(--color-accent-ink); }
 .storefront .reassurance-item:hover .reassurance-icon { transform: none; box-shadow: none; }
 .storefront .reassurance-title { font-size: 14px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--color-text); }
@@ -443,8 +445,16 @@ html[data-storefront-theme="light"] .storefront {
 .storefront #faq .section-header { text-align: left; max-width: none; }
 .storefront .faq-list { max-width: none; }
 .storefront .faq-item { border: 0; border-bottom: 1px solid var(--color-border-subtle); border-radius: 0; background: transparent; }
-.storefront .faq-question { padding: 24px 0; font-weight: 500; font-size: 15px; color: var(--color-text); }
+.storefront .faq-question { padding: 24px 0; min-height: 48px; font-weight: 500; font-size: 15px; color: var(--color-text); transition: color 160ms ease; }
+.storefront .faq-chevron { transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important; }
 .storefront .faq-answer { font-size: 14px; line-height: 1.75; color: var(--color-text-secondary); }
+@keyframes faqAnswerReveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.storefront .faq-item.is-open .faq-answer {
+  animation: faqAnswerReveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 .storefront .site-footer { background: var(--color-bg-deep); color: var(--color-text); border-top: 1px solid var(--color-border-subtle); padding-top: 48px; }
 .storefront .footer-heading { font-size: 14px; font-weight: 500; color: var(--color-text); }
 .storefront .footer-brand-desc { max-width: 34ch; line-height: 1.75; color: var(--color-text-secondary); }
@@ -532,6 +542,11 @@ html[data-storefront-theme="light"] .storefront {
     linear-gradient(90deg, rgba(16, 16, 14, 0.90) 0%, rgba(16, 16, 14, 0.72) 38%, rgba(16, 16, 14, 0.34) 68%, rgba(16, 16, 14, 0.10) 100%);
   opacity: 0;
   transition: opacity 0.45s var(--ease-out);
+}
+html[data-storefront-theme="light"] .storefront .hero-overlay {
+  background:
+    linear-gradient(180deg, rgba(21, 20, 18, 0) 58%, rgba(21, 20, 18, 0.25) 80%, rgba(21, 20, 18, 0.48) 100%),
+    linear-gradient(90deg, rgba(16, 16, 14, 0.84) 0%, rgba(16, 16, 14, 0.62) 40%, rgba(16, 16, 14, 0.26) 72%, rgba(16, 16, 14, 0.08) 100%);
 }
 
 .storefront .hero-motif {

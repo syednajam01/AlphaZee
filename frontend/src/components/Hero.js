@@ -1,3 +1,4 @@
+import { animate } from 'motion';
 import { fetchHeroProducts, fetchHeroSlides, fetchProducts } from '../utils/api.js';
 import { formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl, toVariantUrl } from '../utils/dom.js';
@@ -75,29 +76,70 @@ export function createHero(onProductClick) {
     toggleOverlay();
   });
 
-  // Touch swipe support for mobile devices
+  // 1:1 horizontal touch swipe with boundary rubber-banding and spring snap-back
   let touchStartX = 0;
   let touchStartY = 0;
+  let touchDeltaX = 0;
+  let isHeroSwiping = false;
+  let heroSwipeLock = null;
+
   section.addEventListener('touchstart', (e) => {
-    if (e.touches && e.touches.length === 1) {
+    if (e.touches && e.touches.length === 1 && heroItems.length > 1) {
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
+      touchDeltaX = 0;
+      heroSwipeLock = null;
+      isHeroSwiping = true;
     }
   }, { passive: true });
 
-  section.addEventListener('touchend', (e) => {
-    if (e.changedTouches && e.changedTouches.length === 1) {
-      const deltaX = e.changedTouches[0].clientX - touchStartX;
-      const deltaY = e.changedTouches[0].clientY - touchStartY;
-      if (Math.abs(deltaX) > 40 && Math.abs(deltaX) > Math.abs(deltaY) * 1.3) {
-        if (deltaX < 0) {
-          goToSlide(currentSlide + 1);
-        } else {
-          goToSlide(currentSlide - 1);
-        }
-      }
+  section.addEventListener('touchmove', (e) => {
+    if (!isHeroSwiping || !e.touches || e.touches.length !== 1 || heroItems.length <= 1) return;
+    const dx = e.touches[0].clientX - touchStartX;
+    const dy = e.touches[0].clientY - touchStartY;
+    if (!heroSwipeLock) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      heroSwipeLock = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'x' : 'y';
+    }
+    if (heroSwipeLock !== 'x') return;
+
+    const atStart = currentSlide === 0 && dx > 0;
+    const atEnd = currentSlide === heroItems.length - 1 && dx < 0;
+    touchDeltaX = (atStart || atEnd) ? dx * 0.35 : dx;
+
+    const mediaTrack = section.querySelector('.hero-media-track');
+    if (mediaTrack && mediaTrack.style) {
+      mediaTrack.style.transition = 'none';
+      mediaTrack.style.transform = `translateX(calc(-${currentSlide * 100}% + ${touchDeltaX}px))`;
     }
   }, { passive: true });
+
+  const finishHeroSwipe = () => {
+    if (!isHeroSwiping) return;
+    isHeroSwiping = false;
+    const mediaTrack = section.querySelector('.hero-media-track');
+    if (mediaTrack && mediaTrack.style) {
+      mediaTrack.style.transition = '';
+    }
+    if (heroSwipeLock === 'x' && heroItems.length > 1) {
+      if (Math.abs(touchDeltaX) > 45) {
+        goToSlide(touchDeltaX < 0 ? currentSlide + 1 : currentSlide - 1);
+      } else if (mediaTrack && mediaTrack.style) {
+        const targetTransform = `translateX(-${currentSlide * 100}%)`;
+        if (!prefersReducedMotion) {
+          try {
+            animate(mediaTrack, { transform: [mediaTrack.style.transform || targetTransform, targetTransform] }, { type: 'spring', duration: 0.32, bounce: 0.06 });
+          } catch {}
+        }
+        mediaTrack.style.transform = targetTransform;
+      }
+    }
+    heroSwipeLock = null;
+    touchDeltaX = 0;
+  };
+
+  section.addEventListener('touchend', finishHeroSwipe, { passive: true });
+  section.addEventListener('touchcancel', finishHeroSwipe, { passive: true });
 
   const prefersReducedMotion = typeof window !== 'undefined' &&
     window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -114,7 +156,7 @@ export function createHero(onProductClick) {
 
     section.innerHTML = `
       <div class="hero-bg-container">
-        <div class="hero-bg-media is-active" style="background: #eeece6; width: 100%; height: 100%;"></div>
+        <div class="hero-bg-media is-active" style="background: var(--color-bg-deep, #10100E); width: 100%; height: 100%;"></div>
       </div>
       <div class="hero-overlay"></div>
       <div class="hero-motif" aria-hidden="true">AZ</div>

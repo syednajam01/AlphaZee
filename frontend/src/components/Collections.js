@@ -1,6 +1,7 @@
 import { fetchCollections, fetchPublicStoreSettings } from '../utils/api.js';
 import { escapeHtml } from '../utils/dom.js';
 import { mountCardHoverMedia } from '../utils/productMedia.js';
+import { observeAndAnimateCards } from '../utils/catalogMotion.js';
 
 export function createCollectionsSection(onSelectCollection, { limit = 3, onNavigate } = {}) {
   const section = document.createElement('section');
@@ -96,6 +97,8 @@ export function createCollectionsSection(onSelectCollection, { limit = 3, onNavi
           fallbackAlt: 'Collection',
         });
       });
+
+      observeAndAnimateCards(section, '.collection-card');
 
       if (moreContainer) {
         if (limit && list.length > limit) {
