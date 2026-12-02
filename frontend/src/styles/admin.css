@@ -693,49 +693,55 @@ body.admin-body-lock {
 }
 
 @media (max-width: 760px) {
-  /* Native document scroll on mobile prevents iOS Safari nested-scroll bottom gaps & rubber-band shrink */
+  /* Lock outer viewport with position:fixed on mobile so iOS Safari cannot rubber-band a bottom gap */
   html:has(.admin-page),
-  body:has(.admin-page),
   html:has(#admin-modal),
+  html.admin-body-lock {
+    height: 100% !important;
+    max-height: 100% !important;
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+  }
+
+  body:has(.admin-page),
   body:has(#admin-modal),
-  html.admin-body-lock,
   body.admin-body-lock {
-    height: auto !important;
-    max-height: none !important;
-    min-height: 100% !important;
-    overflow-y: auto !important;
-    overflow-x: clip !important;
-    overscroll-behavior-y: auto !important;
-    overscroll-behavior-x: none !important;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
   }
 
   #app:has(.admin-page),
   #app:has(#admin-modal),
   #app.admin-app-lock {
-    height: auto !important;
-    max-height: none !important;
-    min-height: 100dvh !important;
-    overflow: visible !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    overflow: hidden !important;
   }
 
   .admin-page,
   #admin-modal {
-    height: auto !important;
-    max-height: none !important;
-    min-height: 100dvh !important;
-    overflow: visible !important;
-    overflow-x: clip !important;
+    --admin-viewport-height: calc(100% - var(--lab-notice-height, 0px));
+    height: var(--admin-viewport-height) !important;
+    max-height: var(--admin-viewport-height) !important;
+    overflow: hidden !important;
   }
 
   .admin-page > .modal-content,
   #admin-modal > .modal-content {
     display: flex !important;
     flex-direction: column !important;
-    height: auto !important;
-    max-height: none !important;
-    min-height: 100dvh !important;
-    overflow: visible !important;
-    overflow-x: clip !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
+    overscroll-behavior-y: contain !important;
     scrollbar-width: none !important;
     -ms-overflow-style: none !important;
   }
