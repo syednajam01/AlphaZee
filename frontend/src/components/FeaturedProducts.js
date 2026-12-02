@@ -2,6 +2,7 @@ import { fetchProducts, fetchCollections, fetchPublicStoreSettings } from '../ut
 import { formatDisplayPrice, extractPriceMinor } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountCardHoverMedia } from '../utils/productMedia.js';
+import { animateCatalogCards } from '../utils/catalogMotion.js';
 
 export function createFeaturedProducts(onOpenProductModal, { preview = false, pageSize: customPageSize = null, onNavigate } = {}) {
   const section = document.createElement('section');
@@ -22,6 +23,7 @@ export function createFeaturedProducts(onOpenProductModal, { preview = false, pa
   let totalProducts = 0;
   let isLoading = false;
   let isLoadingMore = false;
+  let animateStartIndex = 0;
   let errorState = null;
   let products = [];
   let collections = [];
@@ -43,6 +45,7 @@ export function createFeaturedProducts(onOpenProductModal, { preview = false, pa
           <button class="option-pill is-selected" data-filter="all" role="tab" aria-selected="true">All pieces</button>
         </div>
         <div class="catalog-sort-group">
+          <span class="catalog-count-meta" id="catalog-count-meta" aria-live="polite"></span>
           <label for="catalog-sort" class="form-label" style="margin: 0; font-size: 0.85rem; color: var(--color-text-muted);">Sort By</label>
           <select id="catalog-sort" class="form-select sort-select" aria-label="Sort catalog pieces">
             <option value="featured">Featured</option>
@@ -285,6 +288,12 @@ export function createFeaturedProducts(onOpenProductModal, { preview = false, pa
     });
 
     renderPagination();
+    const countEl = container.querySelector('#catalog-count-meta');
+    if (countEl) {
+      countEl.textContent = totalProducts > 0 ? `${products.length} of ${totalProducts}` : '';
+    }
+    animateCatalogCards(grid.querySelectorAll('.product-card'), { startIndex: animateStartIndex });
+    animateStartIndex = 0;
   }
 
   async function loadCollections() {
@@ -324,10 +333,12 @@ export function createFeaturedProducts(onOpenProductModal, { preview = false, pa
 
       const newItems = res?.products || [];
       if (reset) {
+        animateStartIndex = 0;
         products = newItems;
       } else {
         const existingIds = new Set(products.map(p => p.id));
         const filteredNew = newItems.filter(p => !existingIds.has(p.id));
+        animateStartIndex = products.length;
         products = [...products, ...filteredNew];
       }
 

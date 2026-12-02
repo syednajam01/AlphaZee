@@ -1,6 +1,7 @@
 import { fetchCollections, fetchPublicStoreSettings } from '../utils/api.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountCardHoverMedia } from '../utils/productMedia.js';
+import { animateCatalogCards } from '../utils/catalogMotion.js';
 
 export function createCollectionsPage({ onSelectCollection, onNavigate }) {
   const container = document.createElement('div');
@@ -14,7 +15,10 @@ export function createCollectionsPage({ onSelectCollection, onNavigate }) {
     </div>
 
     <div class="section-header" style="margin-top: 16px;">
-      <h1 class="section-title">All Collections</h1>
+      <div class="catalog-header-row">
+        <h1 class="section-title">All Collections</h1>
+        <span class="catalog-count-meta" id="collections-count-meta"></span>
+      </div>
       <p class="section-subtitle">Explore our complete range of curated wardrobe edits.</p>
     </div>
 
@@ -24,6 +28,7 @@ export function createCollectionsPage({ onSelectCollection, onNavigate }) {
   `;
 
   const grid = container.querySelector('#all-collections-grid');
+  const countMeta = container.querySelector('#collections-count-meta');
 
   async function load() {
     if (typeof document !== 'undefined') {
@@ -63,6 +68,9 @@ export function createCollectionsPage({ onSelectCollection, onNavigate }) {
       }
 
       const list = Array.isArray(res) ? res : (Array.isArray(res?.collections) ? res.collections : []);
+      if (countMeta) {
+        countMeta.textContent = list.length > 0 ? `${list.length} ${list.length === 1 ? 'collection' : 'collections'}` : '';
+      }
       if (!list || list.length === 0) {
         grid.innerHTML = `
           <div class="catalog-status-box" style="grid-column: 1 / -1;">
@@ -121,6 +129,8 @@ export function createCollectionsPage({ onSelectCollection, onNavigate }) {
           }
         });
       });
+
+      animateCatalogCards(grid.querySelectorAll('.collection-card'));
     } catch {
       grid.innerHTML = `
         <div class="catalog-status-box is-error" style="grid-column: 1 / -1;">

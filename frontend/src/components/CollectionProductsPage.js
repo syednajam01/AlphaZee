@@ -1,7 +1,8 @@
 import { fetchCollections, fetchProducts } from '../utils/api.js';
-import { formatDisplayPrice } from '../utils/money.js';
+import { formatDisplayPrice, extractPriceMinor } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountCardHoverMedia } from '../utils/productMedia.js';
+import { animateCatalogCards } from '../utils/catalogMotion.js';
 
 export function createCollectionProductsPage({ onOpenProductModal, onNavigate }) {
   const container = document.createElement('div');
@@ -15,8 +16,22 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
   const pageSize = 6; // For speed as requested
   let isLoading = false;
   let isLoadingMore = false;
+  let activeSort = 'featured';
+  let animateStartIndex = 0;
   let errorState = null;
   let activeRequestId = 0;
+
+  function sortProducts(items, sortKey) {
+    const list = [...items];
+    if (sortKey === 'price-asc') {
+      list.sort((a, b) => (extractPriceMinor(a.min_price ?? a.min_price_minor) ?? 0) - (extractPriceMinor(b.min_price ?? b.min_price_minor) ?? 0));
+    } else if (sortKey === 'price-desc') {
+      list.sort((a, b) => (extractPriceMinor(b.min_price ?? b.min_price_minor) ?? 0) - (extractPriceMinor(a.min_price ?? a.min_price_minor) ?? 0));
+    } else if (sortKey === 'name-asc') {
+      list.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    }
+    return list;
+  }
 
   function renderSkeleton() {
     container.innerHTML = `
@@ -56,9 +71,27 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
       </div>
 
       <div class="section-header" style="margin-top: 16px;">
-        <h1 class="section-title">${escapeHtml(colName)}</h1>
+        <div class="catalog-header-row">
+          <h1 class="section-title">${escapeHtml(colName)}</h1>
+          ${totalProducts > 0 ? `<span class="catalog-count-meta">${products.length} of ${totalProducts} pieces</span>` : ''}
+        </div>
         <p class="section-subtitle">${escapeHtml(colDesc)}</p>
       </div>
+
+      ${(!errorState && products && products.length > 0) ? `
+        <div class="catalog-controls-bar" style="margin-top: 16px;">
+          <span class="catalog-count-meta">Curated edit</span>
+          <div class="catalog-sort-group">
+            <label for="col-catalog-sort" class="form-label" style="margin: 0; font-size: 0.85rem; color: var(--color-text-muted);">Sort By</label>
+            <select id="col-catalog-sort" class="form-select sort-select" aria-label="Sort collection pieces">
+              <option value="featured" ${activeSort === 'featured' ? 'selected' : ''}>Featured</option>
+              <option value="price-asc" ${activeSort === 'price-asc' ? 'selected' : ''}>Price: Low to High</option>
+              <option value="price-desc" ${activeSort === 'price-desc' ? 'selected' : ''}>Price: High to Low</option>
+              <option value="name-asc" ${activeSort === 'name-asc' ? 'selected' : ''}>Name: A to Z</option>
+            </select>
+          </div>
+        </div>
+      ` : ''}
 
       ${errorState ? `
         <div class="catalog-status-box is-error" style="margin-top: 24px;">
@@ -74,7 +107,7 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
         </div>
       ` : `
         <div class="products-grid" id="collection-products-grid" style="margin-top: 24px;">
-          ${products.map(product => {
+          ${sortProducts(products, activeSort).map(product => {
             const safeTitle = escapeHtml(product.title);
             const safeBadge = product.badge ? escapeHtml(product.badge) : null;
             const formattedPrice = formatDisplayPrice(product.min_price ?? product.min_price_minor);
@@ -135,6 +168,12 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
     });
 
     // Wire up events
+    container.querySelector('#col-catalog-sort')?.addEventListener('change', (e) => {
+      activeSort = e.target.value;
+      animateStartIndex = 0;
+      render();
+    });
+
     container.querySelector('.btn-retry')?.addEventListener('click', () => {
       load(currentSlugOrId);
     });
@@ -155,6 +194,11 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
         }
       });
     });
+
+    animateCatalogCards(container.querySelectorAll('#collection-products-grid .product-card'), {
+      startIndex: animateStartIndex,
+    });
+    animateStartIndex = 0;
   }
 
   async function load(slugOrId) {
@@ -235,6 +279,7 @@ export function createCollectionProductsPage({ onOpenProductModal, onNavigate })
       const newItems = prodRes?.products || [];
       const existingIds = new Set(products.map(p => p.id));
       const filtered = newItems.filter(p => !existingIds.has(p.id));
+      animateStartIndex = products.length;
       products = [...products, ...filtered];
       currentPage = nextPage;
       totalProducts = typeof prodRes?.total === 'number' ? prodRes.total : products.length;
