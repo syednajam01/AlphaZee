@@ -6,7 +6,16 @@ import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage, resolveDistinctHoverUrl } from '../utils/productMedia.js';
 import { buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
+import { animate } from 'motion';
 import { flyToCart } from '../utils/flyToCart.js';
+
+function safeAnimate(el, keyframes, options) {
+  if (!el || typeof el.animate !== 'function') return;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  try {
+    animate(el, keyframes, options);
+  } catch {}
+}
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
   const container = document.createElement('div');
@@ -505,6 +514,7 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
       }
       const sizeGroup = container.querySelector('[data-option="size"]');
       sizeGroup?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      safeAnimate(sizeGroup, { x: [0, -5, 5, -3, 3, 0] }, { duration: 0.26, ease: [0.23, 1, 0.32, 1] });
       return;
     }
 

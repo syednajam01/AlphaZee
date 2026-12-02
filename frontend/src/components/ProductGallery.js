@@ -1,5 +1,19 @@
+import { animate } from 'motion';
 import { escapeHtml as esc, sanitizeMediaUrl, createSafeImageElement, toVariantUrl, generateMediaSrcset } from '../utils/dom.js';
 import { mediaForVariant } from '../utils/productMedia.js';
+
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function safeAnimate(el, keyframes, options) {
+  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return null;
+  try {
+    return animate(el, keyframes, options);
+  } catch {
+    return null;
+  }
+}
 
 export function mountProductGallery(host, product, variantId) {
   const media = mediaForVariant(product, variantId);
@@ -129,6 +143,41 @@ export function mountProductGallery(host, product, variantId) {
     closeBtn?.addEventListener('click', closeLightbox);
     backdrop?.addEventListener('click', closeLightbox);
     closeBtn?.focus?.();
+
+    const lbContent = lightboxElement.querySelector('.gallery-lightbox-content');
+    const lbImg = lightboxElement.querySelector('.gallery-lightbox-img');
+    safeAnimate(lbImg, { opacity: [0, 1], scale: [0.95, 1] }, { duration: 0.24, ease: [0.23, 1, 0.32, 1] });
+
+    // Drag-down-to-dismiss on mobile touch with linked backdrop opacity
+    let lbStartY = 0;
+    let lbDeltaY = 0;
+    let lbDragging = false;
+    lbContent?.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      lbStartY = e.touches[0].clientY;
+      lbDeltaY = 0;
+      lbDragging = true;
+    }, { passive: true });
+    lbContent?.addEventListener('touchmove', (e) => {
+      if (!lbDragging || !e.touches || e.touches.length !== 1) return;
+      lbDeltaY = Math.max(0, e.touches[0].clientY - lbStartY);
+      if (lbImg) lbImg.style.transform = `translate3d(0, ${lbDeltaY}px, 0)`;
+      if (backdrop) backdrop.style.opacity = String(Math.max(0.15, 1 - lbDeltaY / 320));
+    }, { passive: true });
+    lbContent?.addEventListener('touchend', () => {
+      if (!lbDragging) return;
+      lbDragging = false;
+      if (lbDeltaY > 90) {
+        closeLightbox();
+      } else {
+        if (lbImg) {
+          safeAnimate(lbImg, { y: [lbDeltaY, 0] }, { type: 'spring', duration: 0.34, bounce: 0.1 });
+          lbImg.style.transform = '';
+        }
+        if (backdrop) backdrop.style.opacity = '';
+      }
+      lbDeltaY = 0;
+    }, { passive: true });
   }
 
   function closeLightbox() {
@@ -152,12 +201,21 @@ export function mountProductGallery(host, product, variantId) {
     lastFocusedTrigger = null;
   }
 
-  function show(next) {
+  let hasShownInitial = false;
+  function show(next, { direction = 0 } = {}) {
     pause();
     index = next;
     const item = media[index];
     mediaWrapper.innerHTML = '';
+    mediaWrapper.style.transform = '';
     feedback.textContent = '';
+
+    if (hasShownInitial && direction !== 0) {
+      safeAnimate(mediaWrapper, { x: [direction * 20, 0], opacity: [0.45, 1] }, { duration: 0.22, ease: [0.23, 1, 0.32, 1] });
+    } else if (hasShownInitial) {
+      safeAnimate(mediaWrapper, { opacity: [0.5, 1] }, { duration: 0.18, ease: [0.23, 1, 0.32, 1] });
+    }
+    hasShownInitial = true;
 
     host.querySelectorAll('[data-gallery-index]').forEach(button => {
       const isSelected = Number(button.dataset.galleryIndex) === index;
@@ -226,13 +284,13 @@ export function mountProductGallery(host, product, variantId) {
   prevBtn?.addEventListener('click', () => {
     if (media.length <= 1) return;
     const prev = index - 1 < 0 ? media.length - 1 : index - 1;
-    show(prev);
+    show(prev, { direction: -1 });
   });
 
   nextBtn?.addEventListener('click', () => {
     if (media.length <= 1) return;
     const next = (index + 1) % media.length;
-    show(next);
+    show(next, { direction: 1 });
   });
 
   // Zoom button click
@@ -312,11 +370,12 @@ export function mountProductGallery(host, product, variantId) {
     }
   });
 
-  // Touch gesture swipe detection
+  // Touch gesture swipe detection with 1:1 finger tracking + spring snap-back
   let touchStartX = 0;
   let touchStartY = 0;
   let touchDeltaX = 0;
   let touchDeltaY = 0;
+  let touchStartTime = 0;
 
   stage?.addEventListener('touchstart', (e) => {
     if (!e.touches || e.touches.length === 0) return;
@@ -324,24 +383,36 @@ export function mountProductGallery(host, product, variantId) {
     touchStartY = e.touches[0].clientY;
     touchDeltaX = 0;
     touchDeltaY = 0;
+    touchStartTime = Date.now();
   }, { passive: true });
 
   stage?.addEventListener('touchmove', (e) => {
     if (!e.touches || e.touches.length === 0) return;
     touchDeltaX = e.touches[0].clientX - touchStartX;
     touchDeltaY = e.touches[0].clientY - touchStartY;
+    if (media.length > 1 && Math.abs(touchDeltaX) > Math.abs(touchDeltaY) && !prefersReducedMotion()) {
+      const atEdge = (index === 0 && touchDeltaX > 0) || (index === media.length - 1 && touchDeltaX < 0);
+      const dampedX = touchDeltaX * (atEdge ? 0.22 : 0.72);
+      mediaWrapper.style.transform = `translate3d(${dampedX}px, 0, 0)`;
+    }
   }, { passive: true });
 
   stage?.addEventListener('touchend', () => {
     if (media.length <= 1) return;
     const absX = Math.abs(touchDeltaX);
     const absY = Math.abs(touchDeltaY);
-    if (absX > 40 && absX > absY) {
+    const elapsed = Math.max(1, Date.now() - touchStartTime);
+    const velocityX = (absX / elapsed) * 1000;
+    if ((absX > 40 || (absX > 18 && velocityX > 420)) && absX > absY) {
       if (touchDeltaX < 0) {
-        show((index + 1) % media.length);
+        show((index + 1) % media.length, { direction: 1 });
       } else {
-        show(index - 1 < 0 ? media.length - 1 : index - 1);
+        show(index - 1 < 0 ? media.length - 1 : index - 1, { direction: -1 });
       }
+    } else if (mediaWrapper.style.transform) {
+      const currentX = touchDeltaX * 0.72;
+      mediaWrapper.style.transform = '';
+      safeAnimate(mediaWrapper, { x: [currentX, 0] }, { type: 'spring', duration: 0.32, bounce: 0.08 });
     }
     touchDeltaX = 0;
     touchDeltaY = 0;

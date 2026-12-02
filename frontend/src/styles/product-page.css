@@ -171,8 +171,8 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(4px);
+  background: rgba(28, 27, 24, 0.88);
+  backdrop-filter: blur(6px);
   border: 1px solid var(--color-border);
   color: var(--color-text);
   display: flex;
@@ -180,7 +180,12 @@
   justify-content: center;
   cursor: pointer;
   z-index: 5;
-  transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 180ms var(--ease-out, ease), border-color 180ms var(--ease-out, ease), color 180ms var(--ease-out, ease), opacity 180ms ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+html[data-storefront-theme="light"] .gallery-nav-btn {
+  background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
@@ -227,6 +232,11 @@
   z-index: 5;
   transition: background-color 180ms var(--ease-out, ease), border-color 180ms var(--ease-out, ease), color 180ms var(--ease-out, ease);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+html[data-storefront-theme="light"] .gallery-zoom-btn {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -567,16 +577,16 @@
 }
 
 .option-chip.is-selected {
-  border-color: #EFECE6;
-  background-color: #EFECE6;
-  color: #151412;
+  border-color: var(--color-chip-selected-bg, #EFECE6);
+  background-color: var(--color-chip-selected-bg, #EFECE6);
+  color: var(--color-chip-selected-fg, #151412);
   font-weight: var(--font-weight-semibold);
 }
 
 .option-chip:disabled, .option-chip.is-unavailable {
-  background-color: rgba(255, 255, 255, 0.03);
-  color: #6E6960;
-  border-color: rgba(239, 236, 230, 0.06);
+  background-color: var(--color-surface-raised, rgba(255, 255, 255, 0.03));
+  color: var(--color-text-muted, #6E6960);
+  border-color: var(--color-border-subtle, rgba(239, 236, 230, 0.06));
   text-decoration: line-through;
   cursor: not-allowed;
   opacity: 1;
@@ -769,6 +779,12 @@
 
 .product-accordion-panel {
   padding-bottom: var(--space-4);
+  animation: pdpAccordionFade 200ms var(--ease-out, ease);
+}
+
+@keyframes pdpAccordionFade {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .product-info-content {

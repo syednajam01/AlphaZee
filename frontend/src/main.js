@@ -1,6 +1,9 @@
 import './styles/main.css';
 import { initApp as initStorefrontApp } from './app.js';
 import { startStorefront } from './utils/startup.js';
+import { initStorefrontTheme } from './utils/theme.js';
+
+initStorefrontTheme();
 
 if (import.meta.env.VITE_CHECKOUT_LAB === 'true') {
   const notice = document.createElement('div');

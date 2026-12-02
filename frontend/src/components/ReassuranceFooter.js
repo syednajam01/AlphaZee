@@ -1,5 +1,6 @@
 import { storeConfig } from '../data/store-config.js';
 import { createBrandLogo } from './BrandLogo.js';
+import { getStorefrontTheme, subscribeStorefrontTheme, toggleStorefrontTheme } from '../utils/theme.js';
 import { fetchPublicStoreSettings } from '../utils/api.js';
 
 function escapeHtml(str) {
@@ -142,10 +143,11 @@ export function createReassuranceAndFooter() {
 
         <div class="footer-bottom">
           <div>© ${new Date().getFullYear()} AlphaZee. All rights reserved.</div>
-          <div style="display: flex; gap: 24px;">
+          <div style="display: flex; gap: 24px; align-items: center; flex-wrap: wrap;">
             ${storeConfig.footerLinks.legal.map(l => `
               ${l.href ? `<a href="${l.href}" class="footer-link">${l.label}</a>` : `<span class="footer-link" aria-disabled="true">${l.label} (not yet available)</span>`}
             `).join('')}
+            <button type="button" class="footer-theme-toggle" id="footer-theme-toggle" aria-label="Toggle storefront theme">${getStorefrontTheme() === 'dark' ? 'Light mode' : 'Dark mode'}</button>
           </div>
         </div>
       </div>
@@ -167,6 +169,16 @@ export function createReassuranceAndFooter() {
 
   // Bind initial static accordions
   bindAccordion(wrapper);
+
+  const footerThemeBtn = wrapper.querySelector('#footer-theme-toggle');
+  if (footerThemeBtn) {
+    footerThemeBtn.addEventListener('click', () => {
+      toggleStorefrontTheme();
+    });
+    subscribeStorefrontTheme(next => {
+      footerThemeBtn.textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
+    });
+  }
 
   // Dynamically load live store settings if available
   fetchPublicStoreSettings().then(settings => {
