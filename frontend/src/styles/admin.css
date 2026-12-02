@@ -693,24 +693,49 @@ body.admin-body-lock {
 }
 
 @media (max-width: 760px) {
-  /* Match the shell's explicit mobile layout: single scroll container on modal-content */
+  /* Native document scroll on mobile prevents iOS Safari nested-scroll bottom gaps & rubber-band shrink */
+  html:has(.admin-page),
+  body:has(.admin-page),
+  html:has(#admin-modal),
+  body:has(#admin-modal),
+  html.admin-body-lock,
+  body.admin-body-lock {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 100% !important;
+    overflow-y: auto !important;
+    overflow-x: clip !important;
+    overscroll-behavior-y: auto !important;
+    overscroll-behavior-x: none !important;
+  }
+
+  #app:has(.admin-page),
+  #app:has(#admin-modal),
+  #app.admin-app-lock {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+  }
+
   .admin-page,
   #admin-modal {
-    height: var(--admin-viewport-height) !important;
-    max-height: var(--admin-viewport-height) !important;
-    overflow: hidden !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+    overflow-x: clip !important;
   }
 
   .admin-page > .modal-content,
   #admin-modal > .modal-content {
     display: flex !important;
     flex-direction: column !important;
-    height: 100% !important;
-    max-height: 100% !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
-    -webkit-overflow-scrolling: touch !important;
-    touch-action: pan-y !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+    overflow-x: clip !important;
     scrollbar-width: none !important;
     -ms-overflow-style: none !important;
   }
@@ -774,6 +799,8 @@ body.admin-body-lock {
     align-items: center !important;
     min-width: 0 !important;
     flex: 1 1 auto !important;
+    padding-right: 8px !important;
+    overflow: hidden !important;
   }
 
   .admin-mobile-header-title-slot .admin-header-title-btn {
@@ -786,6 +813,8 @@ body.admin-body-lock {
     cursor: pointer !important;
     text-align: left !important;
     min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
   }
 
   .admin-mobile-header-title-slot .admin-header-title {
@@ -932,6 +961,69 @@ body.admin-body-lock {
     overflow-y: visible !important;
     padding: 16px !important;
     padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* Returns table -> clean stacked cards on mobile (no horizontal scroll) */
+  .admin-returns-table-wrap {
+    overflow-x: visible !important;
+  }
+  .admin-returns-table,
+  .admin-returns-table tbody,
+  .admin-returns-table tr,
+  .admin-returns-table td {
+    display: block !important;
+    width: 100% !important;
+  }
+  .admin-returns-table thead {
+    display: none !important;
+  }
+  .admin-returns-table tbody {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+  }
+  .admin-returns-table tr {
+    background: var(--admin-bg-card, #19191b);
+    border: 1px solid var(--admin-border-subtle, rgba(255, 255, 255, 0.12)) !important;
+    border-radius: var(--admin-radius-card, 12px);
+    padding: 12px !important;
+  }
+  .admin-returns-table td {
+    padding: 6px 0 !important;
+    text-align: left !important;
+    border: none !important;
+    word-break: break-word;
+  }
+  .admin-returns-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--admin-text-muted, #85858b);
+    margin-bottom: 2px;
+  }
+  .admin-returns-table td[data-label="Actions"] {
+    display: flex !important;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 10px !important;
+    margin-top: 6px;
+    border-top: 1px solid var(--admin-border-hairline, rgba(255, 255, 255, 0.08)) !important;
+  }
+  .admin-returns-table td[data-label="Actions"]::before {
+    width: 100%;
+  }
+
+  /* Wrap date presets & settings sub-tabs on small devices so nothing clips or requires horizontal swipe */
+  .rep-date-rail,
+  .set-tabs-bar,
+  .set-card-header,
+  .set-action-group {
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    white-space: normal !important;
   }
 }
 .admin-financial-overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 12px; margin-bottom: 16px; }
@@ -3157,31 +3249,61 @@ body.admin-body-lock {
     align-items: stretch;
   }
 
+  /* Hero slide cards stack cleanly on mobile */
+  .hero-slide-card {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+    padding: 12px !important;
+  }
+  .hero-slide-preview {
+    height: 170px !important;
+  }
+  .hero-slide-info > div:first-child {
+    flex-wrap: wrap !important;
+  }
+
   /* Media Library Mobile Optimization */
+  .media-library-container,
+  #catalog-library-cards {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
   .media-control-bar {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 10px;
+    display: grid !important;
+    grid-template-columns: auto minmax(0, 1fr) !important;
+    gap: 10px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
   }
 
   .media-control-left {
     grid-column: 1;
     grid-row: 1;
+    min-width: 0;
   }
 
   .media-control-filter {
     grid-column: 2;
     grid-row: 1;
+    min-width: 0 !important;
+    width: 100% !important;
   }
 
   .media-control-filter .media-filter-select {
-    width: 100%;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
 
   .media-control-search {
     grid-column: 1 / -1;
     grid-row: 2;
-    width: 100%;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
 
   .media-table-header {
@@ -3374,7 +3496,7 @@ body.admin-body-lock {
 .inv-search-input {
   width: 100%;
   height: 38px;
-  padding: 8px 36px 8px 36px;
+  padding: 8px 36px 8px 36px !important;
   background: var(--admin-bg-base, #141415);
   border: 1px solid var(--admin-border-hairline, rgba(255, 255, 255, 0.08));
   border-radius: var(--admin-radius-control, 8px);
@@ -3940,7 +4062,7 @@ body.admin-body-lock {
 .sup-search-input {
   width: 100%;
   height: 38px;
-  padding: 8px 36px;
+  padding: 8px 36px !important;
   background: var(--admin-bg-base, #141415);
   border: 1px solid var(--admin-border-hairline, rgba(255, 255, 255, 0.08));
   border-radius: var(--admin-radius-control, 8px);
@@ -4163,10 +4285,16 @@ body.admin-body-lock {
   color: #FFFFFF;
   border-color: rgba(255, 255, 255, 0.2);
 }
-.sup-action-btn.is-ledger {
+.sup-action-btn.is-ledger,
+.sup-action-btn.sup-btn-ledger {
+  width: auto !important;
+  padding: 0 10px !important;
+  gap: 5px;
   color: #4ADE80;
   border-color: rgba(74, 222, 128, 0.3);
   background: rgba(74, 222, 128, 0.08);
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 .sup-action-btn.is-ledger:hover {
   background: rgba(74, 222, 128, 0.2);
@@ -5000,7 +5128,7 @@ body.admin-body-lock {
   background: var(--admin-bg-deep, #0f0f10);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--admin-radius-control, 8px);
-  padding: 7px 32px 7px 32px;
+  padding: 7px 32px 7px 34px !important;
   color: var(--admin-text-primary, #ededed);
   font-size: 0.8125rem;
   outline: none;
@@ -5466,19 +5594,18 @@ body.admin-body-lock {
     flex-direction: column;
     align-items: stretch;
     padding: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
   .ord-search-wrapper {
     max-width: 100%;
   }
   .ord-filter-group {
-    overflow-x: auto;
-    padding-bottom: 4px;
-    flex-wrap: nowrap;
-    scrollbar-width: none !important;
-    -ms-overflow-style: none !important;
-  }
-  .ord-filter-group::-webkit-scrollbar {
-    display: none !important;
+    overflow-x: visible !important;
+    flex-wrap: wrap !important;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
   }
   .ord-filter-pill {
     flex-shrink: 0;
@@ -5616,7 +5743,7 @@ body.admin-body-lock {
   background: var(--admin-bg-deep, #0f0f10);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--admin-radius-control, 8px);
-  padding: 7px 32px 7px 32px;
+  padding: 7px 32px 7px 34px !important;
   color: var(--admin-text-primary, #ededed);
   font-size: 0.8125rem;
   outline: none;
@@ -6138,19 +6265,18 @@ body.admin-body-lock {
     flex-direction: column;
     align-items: stretch;
     padding: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
   .cpn-search-wrapper {
     max-width: 100%;
   }
   .cpn-filter-group {
-    overflow-x: auto;
-    padding-bottom: 4px;
-    flex-wrap: nowrap;
-    scrollbar-width: none !important;
-    -ms-overflow-style: none !important;
-  }
-  .cpn-filter-group::-webkit-scrollbar {
-    display: none !important;
+    overflow-x: visible !important;
+    flex-wrap: wrap !important;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
   }
   .cpn-filter-pill {
     flex-shrink: 0;
@@ -6700,7 +6826,12 @@ body.admin-body-lock {
 
 @media (max-width: 1024px) {
   .set-grid-2col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .set-grid-2col > *,
+  .set-grid-2col .set-card {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 
@@ -7775,8 +7906,8 @@ body.admin-body-lock {
 .faq-filter-pills {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
   padding-bottom: 2px;
 }
 

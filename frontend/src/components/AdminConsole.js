@@ -2330,22 +2330,22 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
 
     const rowsHtml = returns.map(r => `
       <tr style="border-bottom: 1px solid rgba(255, 255, 255, 0.06); font-size: 0.8125rem;">
-        <td style="padding: 12px 8px; font-family: monospace; color: rgba(255, 255, 255, 0.7);">${escapeHtml(String(r.id).slice(0, 8))}${returnEvidence(r)}</td>
-        <td style="padding: 12px 8px; text-transform: capitalize;">${escapeHtml(r.return_type)}</td>
-        <td style="padding: 12px 8px;">${escapeHtml(r.reason)}</td>
-        <td style="padding: 12px 8px; color: rgba(255, 255, 255, 0.6);">${escapeHtml(r.customer_notes || '—')}</td>
-        <td style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div>
+        <td data-label="Return ID" style="padding: 12px 8px; font-family: monospace; color: rgba(255, 255, 255, 0.7);">${escapeHtml(String(r.id).slice(0, 8))}${returnEvidence(r)}</td>
+        <td data-label="Type" style="padding: 12px 8px; text-transform: capitalize;">${escapeHtml(r.return_type)}</td>
+        <td data-label="Reason" style="padding: 12px 8px;">${escapeHtml(r.reason)}</td>
+        <td data-label="Customer Explanation" style="padding: 12px 8px; color: rgba(255, 255, 255, 0.6);">${escapeHtml(r.customer_notes || '—')}</td>
+        <td data-label="Refund Eligible" style="padding: 12px 8px; font-weight: 600;">${r.refund_amount.formatted}<div style="font-size: .7rem;">Paid: ${r.refund_paid.formatted} · Due: ${r.refund_outstanding.formatted}</div>
           ${r.refund_adjustment ? `<div>${r.refund_adjustment.kind === 'shipping' ? 'Shipping reimbursement' : 'Goodwill'} ${escapeHtml(formatPkr(r.refund_adjustment.amount_minor))}</div>
             <div>${escapeHtml(r.refund_adjustment.reason)}</div>` : ''}
         </td>
-        <td style="padding: 12px 8px;">
+        <td data-label="Status" style="padding: 12px 8px;">
           <span class="badge ${r.status === 'completed' ? 'badge-accent' : r.status === 'approved' ? 'badge-primary' : 'badge-neutral'}" style="font-size: 0.65rem; text-transform: capitalize;">
             ${escapeHtml(r.status)}
           </span>
           <div style="font-size: 0.7rem; color: rgba(255,255,255,.65);">Requested ${r.quantity ?? '?'} · received ${r.received_quantity} · sellable ${r.sellable_quantity} · damaged ${r.damaged_quantity}</div>
           ${r.inspection_state === 'legacy_review' ? '<div style="color: #FBBF24; font-size: .7rem;">Historical return needs reconciliation</div>' : ''}
         </td>
-        <td style="padding: 12px 8px; text-align: right;">
+        <td data-label="Actions" style="padding: 12px 8px; text-align: right;">
           ${r.status === 'requested' ? `
             <button class="btn btn-primary btn-approve-ret" data-ret-id="${r.id}" style="padding: 4px 8px; font-size: 0.7rem; margin-right: 4px;">Approve</button>
             ${r.return_type === 'refund_bank_transfer' ? `<details>
@@ -2387,8 +2387,8 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       <div>
         <h3 style="font-size: 0.9375rem; font-weight: 700; margin-bottom: 12px;">Customer Return & Size Exchange Inquiries</h3>
         <form id="admin-return-filters" class="catalog-toolbar"><label>Return status<select name="status" class="admin-input"><option value="">All statuses</option>${['requested','approved','item_received','inspected_passed','completed','rejected'].map(s=>`<option value="${s}" ${s===returnsStatus?'selected':''}>${s}</option>`).join('')}</select></label><button type="submit" class="btn btn-secondary">Filter returns</button></form>
-        <div style="overflow-x: auto;">
-          <table style="width: 100%; border-collapse: collapse; text-align: left;">
+        <div class="admin-returns-table-wrap" style="overflow-x: auto;">
+          <table class="admin-returns-table" style="width: 100%; border-collapse: collapse; text-align: left;">
             <thead>
               <tr style="border-bottom: 1px solid rgba(255, 255, 255, 0.12); font-size: 0.75rem; color: rgba(255, 255, 255, 0.5); text-transform: uppercase;">
                 <th style="padding: 8px;">Return ID</th>
@@ -2754,7 +2754,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         <div class="sup-toolbar">
           <button type="button" class="sup-add-btn" id="btn-open-quick-add" data-tooltip="Quick Register Supplier (4 fields)" title="Quick Register Supplier" aria-label="Add Supplier">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span>+ Add Supplier</span>
+            <span>Add Supplier</span>
           </button>
 
           <div class="sup-search-wrapper">
