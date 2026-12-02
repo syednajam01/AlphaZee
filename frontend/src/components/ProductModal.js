@@ -6,7 +6,7 @@ import { mountProductGallery } from './ProductGallery.js';
 import { variantImage } from '../utils/productMedia.js';
 import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
-import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
+import { buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 import { flyToCart } from '../utils/flyToCart.js';
 
 export function createProductModal(onAddedToCart) {
@@ -132,13 +132,11 @@ export function createProductModal(onAddedToCart) {
                   ? variants.some(v => v.size === selectedSize && v.color === col)
                   : true;
                 const isSelected = col === selectedColor;
-                const swatchHex = resolveColorSwatch(col);
                 return `
                   <button 
                     class="option-pill ${isSelected ? 'is-selected' : ''} ${!isComboAvailable ? 'is-unavailable' : ''}" 
                     data-color="${escapeHtml(col)}"
-                    style="display: inline-flex; align-items: center; gap: 6px; ${!isComboAvailable ? 'opacity: 0.45; text-decoration: line-through;' : ''}">
-                    ${swatchHex ? `<span style="width: 12px; height: 12px; border-radius: 50%; background: ${swatchHex}; border: 1px solid rgba(23,23,23,0.22); flex-shrink: 0;"></span>` : ''}
+                    style="${!isComboAvailable ? 'opacity: 0.45; text-decoration: line-through;' : ''}">
                     <span>${escapeHtml(col || 'Default')}</span>
                   </button>
                 `;

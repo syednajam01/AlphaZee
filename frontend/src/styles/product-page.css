@@ -193,10 +193,9 @@
 }
 
 .gallery-nav-btn:hover:not(:disabled) {
-  background: #FFFFFF;
-  color: var(--color-accent);
-  transform: translateY(-50%) scale(1.08);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  background: var(--color-surface-raised, #252320);
+  color: var(--color-text, #EFECE6);
+  transform: translateY(-50%);
 }
 
 .gallery-nav-btn:focus-visible {
@@ -217,8 +216,8 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(4px);
+  background: rgba(28, 27, 24, 0.88);
+  backdrop-filter: blur(6px);
   border: 1px solid var(--color-border);
   color: var(--color-text);
   display: flex;
@@ -226,15 +225,16 @@
   justify-content: center;
   cursor: pointer;
   z-index: 5;
-  transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  transition: background-color 180ms var(--ease-out, ease), border-color 180ms var(--ease-out, ease), color 180ms var(--ease-out, ease);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
-.gallery-zoom-btn:hover {
-  background: #FFFFFF;
-  color: var(--color-accent);
-  transform: scale(1.08);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .gallery-zoom-btn:hover {
+    background: var(--color-surface-raised, #252320);
+    color: var(--color-text);
+    border-color: rgba(239, 236, 230, 0.25);
+  }
 }
 
 .gallery-zoom-btn:focus-visible {
@@ -554,38 +554,29 @@
   transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.color-swatch-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  border: 1px solid rgba(23, 23, 23, 0.22);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+@media (hover: hover) and (pointer: fine) {
+  .option-chip:hover:not(:disabled):not(.is-unavailable):not(.is-selected) {
+    border-color: rgba(239, 236, 230, 0.28);
+    color: var(--color-text);
+    background-color: var(--color-surface-raised, #252320);
+  }
 }
 
-.option-chip.is-selected .color-swatch-dot {
-  border-color: rgba(255, 255, 255, 0.85);
-}
-
-.option-chip:hover:not(:disabled):not(.is-unavailable):not(.is-selected) {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-  background-color: var(--color-accent-light);
-  transform: translateY(-1px);
-  box-shadow: 0 2px 6px rgba(20, 92, 68, 0.08);
+.option-chip:active:not(:disabled):not(.is-unavailable) {
+  transform: scale(0.97);
 }
 
 .option-chip.is-selected {
-  border-color: var(--color-accent);
-  background-color: var(--color-accent);
-  color: var(--color-text-inverse);
+  border-color: #EFECE6;
+  background-color: #EFECE6;
+  color: #151412;
   font-weight: var(--font-weight-semibold);
 }
 
 .option-chip:disabled, .option-chip.is-unavailable {
-  background-color: #EFEFEA;
-  color: #595959;
-  border-color: #DEDED7;
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #6E6960;
+  border-color: rgba(239, 236, 230, 0.06);
   text-decoration: line-through;
   cursor: not-allowed;
   opacity: 1;
@@ -647,8 +638,8 @@
 }
 
 .qty-btn:disabled {
-  color: #8C8C85;
-  background-color: #EFEFEA;
+  color: #6E6960;
+  background-color: rgba(255, 255, 255, 0.03);
   cursor: not-allowed;
   opacity: 1;
 }
@@ -694,11 +685,11 @@
   gap: 8px;
   padding: 12px 16px;
   margin-bottom: var(--space-6);
-  background: #F4F3EE;
-  border: 1px solid rgba(23, 23, 23, 0.07);
+  background: var(--color-surface, #1C1B18);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   font-size: var(--font-size-xs);
-  color: var(--color-text);
+  color: var(--color-text-secondary, #A9A49B);
   line-height: 1.45;
 }
 
@@ -710,7 +701,7 @@
 
 .product-logistics-row svg {
   flex-shrink: 0;
-  color: var(--color-accent);
+  color: var(--color-accent-ink, #4CC38A);
 }
 
 /* Editorial Hairline Accordions */
@@ -843,18 +834,20 @@
   bottom: 0;
   left: 0;
   right: 0;
-  background: var(--color-surface);
+  background: rgba(16, 16, 14, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-top: 1px solid var(--color-border);
   padding: var(--space-3) var(--gutter-mobile);
   padding-bottom: max(var(--space-3), env(safe-area-inset-bottom));
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
   z-index: calc(var(--z-header) - 1);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   transform: translateY(100%);
-  transition: transform var(--transition-normal);
+  transition: transform 320ms var(--ease-drawer, cubic-bezier(0.32, 0.72, 0, 1));
 }
 
 .mobile-purchase-bar.is-visible {

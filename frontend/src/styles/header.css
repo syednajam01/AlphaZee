@@ -43,13 +43,13 @@
   transform: translateX(-50%) translateY(0);
   width: min(var(--nav-pill-max-width), calc(100% - 32px));
   height: var(--nav-pill-height, 56px);
-  background: #fffefa;
-  border: 1px solid rgba(36, 40, 34, .08);
+  background: #1C1B18;
+  border: 1px solid rgba(239, 236, 230, 0.10);
   border-radius: 9999px;
-  box-shadow: 0 12px 32px -4px rgba(20, 35, 25, 0.08), 0 4px 12px -2px rgba(20, 35, 25, 0.04);
+  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.45), 0 4px 12px -2px rgba(0, 0, 0, 0.28);
   overflow: hidden;
-  transition: transform 300ms cubic-bezier(0.16, 1, 0.3, 1),
-              top 260ms cubic-bezier(0.16, 1, 0.3, 1),
+  transition: transform 300ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+              top 260ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
               opacity 260ms ease,
               visibility 300ms,
               box-shadow 260ms ease;
@@ -57,9 +57,9 @@
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .site-header .header-panel {
-    background: rgba(255, 254, 250, .88);
-    -webkit-backdrop-filter: blur(16px) saturate(180%);
-    backdrop-filter: blur(16px) saturate(180%);
+    background: rgba(24, 23, 20, 0.86);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    backdrop-filter: blur(16px) saturate(160%);
   }
 }
 
@@ -129,11 +129,15 @@
   display: none;
 }
 
+.site-header .storefront-header-logo img {
+  filter: invert(1) brightness(1.06);
+}
+
 .site-header[data-nav-state="compact"] .logo-variant-compact {
   display: block;
   width: 28px;
   height: 28px;
-  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 6px rgba(255, 255, 255, 0.55)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.25));
+  filter: invert(1) brightness(1.06) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.65));
 }
 
 @media (min-width: 768px) {
@@ -276,8 +280,8 @@
   .nav-link {
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
-    color: inherit;
-    transition: color 180ms ease;
+    color: #A9A49B;
+    transition: color 180ms var(--ease-out, ease);
     padding: var(--space-2) 0;
     position: relative;
   }
@@ -285,7 +289,7 @@
   .nav-link:hover,
   .nav-link.is-active,
   .nav-link[aria-current="page"] {
-    color: var(--color-accent);
+    color: #EFECE6;
   }
 
   .nav-link.is-active,
@@ -294,7 +298,7 @@
   }
 
   .nav-link:focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid #4CC38A;
     outline-offset: 4px;
     border-radius: var(--radius-sm, 2px);
   }
@@ -305,10 +309,10 @@
     bottom: 0;
     left: 0;
     right: 0;
-    height: 2px;
-    background-color: var(--color-accent);
+    height: 1px;
+    background-color: #4CC38A;
     transform: scaleX(0);
-    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 220ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
     transform-origin: right;
   }
 
@@ -344,10 +348,15 @@
   transition: background-color 180ms ease, color 180ms ease, transform 180ms ease;
 }
 
-.header-action-btn:hover {
-  background-color: var(--color-accent-light);
-  color: var(--color-accent);
-  transform: scale(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .header-action-btn:hover {
+    background-color: rgba(239, 236, 230, 0.08);
+    color: #EFECE6;
+  }
+}
+
+.header-action-btn:active {
+  transform: scale(0.96);
 }
 
 .cart-count-badge {
@@ -411,9 +420,9 @@
   width: 44px;
   height: 44px;
   border-radius: 9999px;
-  background: #FFFEFA;
-  border: 2px solid var(--color-accent, #145C44);
-  box-shadow: 0 12px 26px -4px rgba(20, 92, 68, 0.34), 0 4px 10px rgba(20, 35, 25, 0.12);
+  background: #1C1B18;
+  border: 2px solid #4CC38A;
+  box-shadow: 0 12px 26px -4px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -433,7 +442,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-accent, #145C44);
+  color: #4CC38A;
 }
 
 .fly-to-cart-crest {
@@ -445,16 +454,16 @@
   border-radius: 9999px;
   background: var(--color-accent, #145C44);
   color: #FFFFFF;
-  border: 2px solid #FFFFFF;
+  border: 2px solid #1C1B18;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 6px rgba(20, 92, 68, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 
 @keyframes azBagCatchPop {
   0% { transform: scale(1); }
-  35% { transform: scale(1.22); background-color: var(--color-accent-light, #E8F2EE); color: var(--color-accent, #145C44); }
+  35% { transform: scale(1.2); background-color: rgba(76, 195, 138, 0.16); color: #4CC38A; }
   70% { transform: scale(0.95); }
   100% { transform: scale(1); }
 }

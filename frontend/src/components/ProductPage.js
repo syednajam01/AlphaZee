@@ -5,7 +5,7 @@ import { extractPriceMinor, formatDisplayPrice } from '../utils/money.js';
 import { escapeHtml, sanitizeMediaUrl } from '../utils/dom.js';
 import { mountProductGallery } from './ProductGallery.js';
 import { variantImage, resolveDistinctHoverUrl } from '../utils/productMedia.js';
-import { resolveColorSwatch, buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
+import { buildLiveLogistics, getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 import { flyToCart } from '../utils/flyToCart.js';
 
 export function createProductPage({ onAddedToCart, onNavigate }) {
@@ -239,19 +239,16 @@ export function createProductPage({ onAddedToCart, onNavigate }) {
                   <span class="option-group-value" id="selected-color-name">${escapeHtml(selectedColor || '')}</span>
                 </div>
                 <div class="option-chips" role="radiogroup" aria-label="Select color">
-                  ${colors.map(col => {
-                    const swatchHex = resolveColorSwatch(col);
-                    return `
+                  ${colors.map(col => `
                     <button type="button" 
-                      class="option-chip ${swatchHex ? 'has-swatch' : ''} ${selectedColor === col ? 'is-selected' : ''}" 
+                      class="option-chip ${selectedColor === col ? 'is-selected' : ''}" 
                       data-option-color="${escapeHtml(col)}"
                       role="radio"
                       aria-checked="${selectedColor === col}"
                       aria-label="Color ${escapeHtml(col)}">
-                      ${swatchHex ? `<span class="color-swatch-dot" aria-hidden="true" style="background-color: ${swatchHex};"></span>` : ''}
                       <span>${escapeHtml(col)}</span>
                     </button>
-                  `;}).join('')}
+                  `).join('')}
                 </div>
               </div>
             ` : ''}
