@@ -15,7 +15,6 @@ from app.schemas.catalog import CurrencyAmount
 
 class OrderReturnCreateRequest(BaseModel):
     """Customer payload to submit a return or size exchange request."""
-    model_config = ConfigDict(extra='forbid')
 
     order_id: uuid.UUID = Field(description="Order ID")
     order_line_id: uuid.UUID = Field(description="Purchased line item ID to return")

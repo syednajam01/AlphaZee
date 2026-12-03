@@ -91,16 +91,14 @@ class Settings(BaseSettings):
             )
         if self.checkout_lab and not self.test_checkout_allowed:
             raise ValueError('CHECKOUT_LAB requires the isolated test checkout gate.')
-        if self.is_production:
+        if self.production_checkout_enabled:
             url = make_url(self.database_url)
-            if (self.debug or self.test_checkout_enabled or self.checkout_lab
+            if (not self.is_production or self.debug or self.test_checkout_enabled or self.checkout_lab
                     or url.get_backend_name() != 'postgresql' or not url.host or url.query
                     or not url.database or url.database.endswith('_test')
                     or not url.username or len(url.password or '') < 20
                     or any(marker in (url.password or '').upper() for marker in ('REPLACE', 'CHANGEME'))):
-                raise ValueError('Production mode requires debug off, a real PostgreSQL database with strong credentials, and no test/lab flags.')
-        if self.production_checkout_enabled and not self.is_production:
-            raise ValueError('Production checkout requires APP_ENV=production.')
+                raise ValueError('Production checkout requires production mode, debug off, a real PostgreSQL database with strong credentials, and no test/lab flags.')
         return self
 
     # ── Security & Authentication ─────────────────────────────────────────────

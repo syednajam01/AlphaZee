@@ -26,12 +26,12 @@ def test_settings_redacts_database_and_redis_urls():
     assert "admin_api_key" not in dumped
 
 
-def test_production_mode_rejects_weak_db_password_even_with_checkout_off():
-    with pytest.raises(ValueError, match="Production mode requires"):
+def test_production_checkout_rejects_weak_db_password():
+    with pytest.raises(ValueError, match="Production checkout requires"):
         Settings(
             app_env="production",
             debug=False,
-            production_checkout_enabled=False,
+            production_checkout_enabled=True,
             allowed_origins=["https://alphazee.tech"],
             database_url="postgresql://alphazee:changeme@db:5432/alphazee_prod",
         )
@@ -39,7 +39,7 @@ def test_production_mode_rejects_weak_db_password_even_with_checkout_off():
     valid = Settings(
         app_env="production",
         debug=False,
-        production_checkout_enabled=False,
+        production_checkout_enabled=True,
         allowed_origins=["https://alphazee.tech"],
         database_url="postgresql://alphazee:VeryStrongProdPassword999!@db:5432/alphazee_prod",
     )

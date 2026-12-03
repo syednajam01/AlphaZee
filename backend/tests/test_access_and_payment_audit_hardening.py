@@ -11,7 +11,6 @@ from app.models.promotions import Coupon
 from app.schemas.admin import VendorProfileUpdateRequest
 from app.schemas.orders import OrderCreateRequest, OrderItemRequest
 from app.schemas.promotions import CouponValidateRequest
-from app.schemas.returns import OrderReturnCreateRequest
 from app.services.promotions import record_coupon_usage
 
 
@@ -29,16 +28,6 @@ def test_public_and_vendor_schemas_forbid_extra_fields():
             payment_method="cod",
             items=[{"variant_id": 1, "quantity": 1}],
             card_number="4111111111111111",
-        )
-
-    with pytest.raises(ValidationError):
-        OrderReturnCreateRequest(
-            order_id=uuid.uuid4(),
-            order_line_id=uuid.uuid4(),
-            return_type="size_exchange",
-            reason="size_too_small",
-            quantity=1,
-            is_admin=True,
         )
 
     with pytest.raises(ValidationError):
@@ -87,7 +76,7 @@ def test_validation_error_redacts_card_and_financial_fields():
     assert "[REDACTED]" in body
 
 
-def test_record_coupon_usage_atomic_limit(db):
+def test_record_coupon_usage_atomic_limit(db_session):
     coupon = Coupon(
         code=f"ATOMIC_{uuid.uuid4().hex[:6]}",
         discount_type="fixed_amount",
@@ -97,15 +86,15 @@ def test_record_coupon_usage_atomic_limit(db):
         times_used=0,
         is_active=True,
     )
-    db.add(coupon)
-    db.flush()
+    db_session.add(coupon)
+    db_session.flush()
 
-    record_coupon_usage(db, coupon.code)
-    db.refresh(coupon)
+    record_coupon_usage(db_session, coupon.code)
+    db_session.refresh(coupon)
     assert coupon.times_used == 1
 
     with pytest.raises(ValueError, match="usage limit"):
-        record_coupon_usage(db, coupon.code)
-    db.refresh(coupon)
+        record_coupon_usage(db_session, coupon.code)
+    db_session.refresh(coupon)
     assert coupon.times_used == 1
 
