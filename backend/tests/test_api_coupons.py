@@ -81,6 +81,7 @@ def test_coupon_api_endpoints(admin_client: TestClient, db_session: Session):
     # 2. Storefront validates coupon
     val_res = admin_client.post(
         "/api/v1/coupons/validate",
+        headers={"Origin": "http://localhost:3000"},
         json={
             "code": "LAUNCH20",
             "subtotal_minor": 200000,
@@ -95,6 +96,7 @@ def test_coupon_api_endpoints(admin_client: TestClient, db_session: Session):
     # 3. Invalid coupon validation
     val_bad = admin_client.post(
         "/api/v1/coupons/validate",
+        headers={"Origin": "http://localhost:3000"},
         json={
             "code": "NONEXISTENT",
             "subtotal_minor": 200000,

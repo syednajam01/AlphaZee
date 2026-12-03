@@ -274,7 +274,7 @@ export function createReassuranceAndFooter() {
         const subject = encodeURIComponent(settings.email_subject_template || 'AlphaZee Customer Inquiry');
         const body = encodeURIComponent(settings.email_body_template || '');
         buttonsHtml += `
-          <a href="mailto:${email}?subject=${subject}&body=${body}" class="btn btn-email-action" style="font-size: 0.8125rem; font-weight: 500; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: rgba(255, 255, 255, 0.08); color: #F3F4F6; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 6px; text-decoration: none; transition: background 0.15s ease, border-color 0.15s ease;">
+          <a href="mailto:${escapeHtml(email)}?subject=${subject}&body=${body}" class="btn btn-email-action" style="font-size: 0.8125rem; font-weight: 500; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: rgba(255, 255, 255, 0.08); color: #F3F4F6; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 6px; text-decoration: none; transition: background 0.15s ease, border-color 0.15s ease;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
             Email Customer Care
           </a>

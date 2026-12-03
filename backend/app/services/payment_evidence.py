@@ -49,5 +49,7 @@ def payment_evidence_response(db, receipt_filter):
     extension = 'png' if evidence.content_type == 'image/png' else 'jpg'
     return Response(evidence.content, media_type=evidence.content_type, headers={
         'Content-Disposition': f'attachment; filename="payment-proof.{extension}"',
-        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
     })

@@ -10,6 +10,8 @@
 
 {$SITE_DOMAIN} {
 	encode zstd gzip
+	@dotfiles path /.env* /.git*
+	respond @dotfiles 404
 	@release path /release.json
 	header @release Cache-Control "no-store"
 

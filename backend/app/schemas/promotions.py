@@ -15,6 +15,7 @@ from app.schemas.catalog import CurrencyAmount
 
 class CouponValidateRequest(BaseModel):
     """Payload to validate a coupon against current subtotal."""
+    model_config = ConfigDict(extra='forbid')
 
     code: str = Field(min_length=1, max_length=50, description="Coupon code")
     subtotal_minor: int = Field(ge=0, description="Current cart subtotal in minor units (paisas)")

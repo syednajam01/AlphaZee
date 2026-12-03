@@ -24,6 +24,7 @@ from app.schemas.returns import OrderReturnResponseSchema
 
 class OrderItemRequest(BaseModel):
     """Line item requested by customer at checkout."""
+    model_config = ConfigDict(extra='forbid')
 
     variant_id: int = Field(ge=1, description="Catalog variant ID")
     quantity: int = Field(ge=1, le=50, description="Quantity to purchase (1-50)")

@@ -4,12 +4,14 @@ coupons.py — Storefront API endpoints for promotional coupon validation.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.dependencies.auth import require_trusted_origin
 from app.schemas.catalog import CurrencyAmount
 from app.schemas.promotions import CouponValidateRequest, CouponValidateResponse
+from app.services.order_access import consume_coupon_validate_attempt
 from app.services.promotions import validate_coupon
 
 router = APIRouter(prefix="/coupons", tags=["Storefront Promotions"])
@@ -19,12 +21,15 @@ router = APIRouter(prefix="/coupons", tags=["Storefront Promotions"])
     "/validate",
     response_model=CouponValidateResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_trusted_origin)],
     summary="Validate coupon code against current cart",
 )
 def validate_customer_coupon(
     payload: CouponValidateRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> CouponValidateResponse:
+    consume_coupon_validate_attempt(db, request)
     try:
         res = validate_coupon(
             db,

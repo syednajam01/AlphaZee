@@ -12,6 +12,7 @@ from app.database import get_db
 from app.dependencies.vendor_auth import (
     VendorPrincipal,
     require_vendor_session,
+    require_vendor_trusted_origin,
     vendor_cookie_name,
 )
 from app.models.suppliers import Supplier
@@ -48,6 +49,7 @@ router = APIRouter(
 @router.post(
     "/auth/login",
     response_model=VendorSessionResponse,
+    dependencies=[Depends(require_vendor_trusted_origin)],
     summary="Authenticate vendor user and set session cookie",
 )
 async def vendor_login_endpoint(
@@ -61,6 +63,7 @@ async def vendor_login_endpoint(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed login attempts. Please wait 15 minutes before trying again.",
+            headers={"Retry-After": "900"},
         )
 
     clean_username = payload.username.strip().lower()
@@ -102,18 +105,22 @@ async def vendor_login_endpoint(
             detail="Vendor shop record not found.",
         )
 
-    # Issue session
-    token, session_obj = issue_vendor_session(db, vendor_user)
+    # Issue session (revoking any previous vendor session cookie)
+    c_name = vendor_cookie_name()
+    token, session_obj = issue_vendor_session(
+        db,
+        vendor_user,
+        previous_token=request.cookies.get(c_name),
+    )
     db.commit()
 
     # Set cookie
-    c_name = vendor_cookie_name()
     response.set_cookie(
         key=c_name,
         value=token,
         max_age=settings.session_max_age_seconds,
         httponly=True,
-        samesite="lax",
+        samesite="strict",
         secure=settings.is_production,
         path="/",
     )
@@ -230,8 +237,14 @@ def vendor_logout_endpoint(
     principal.session.revoked_at = utcnow()
     db.commit()
 
-    response.delete_cookie(key=vendor_cookie_name(), path="/")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(
+        key=vendor_cookie_name(),
+        path="/",
+        secure=settings.is_production,
+        httponly=True,
+        samesite="strict",
+    )
+    return None
 
 
 @router.get(

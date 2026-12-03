@@ -14,8 +14,8 @@ from __future__ import annotations
 import logging
 
 from fastapi import FastAPI, Response, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
@@ -116,12 +116,43 @@ async def private_owner_responses(request: Request, call_next):
     return response
 
 
+_SENSITIVE_VALIDATION_KEYS = frozenset({
+    'password', 'passwd', 'secret', 'token', 'access_code',
+    'csrf', 'api_key', 'authorization', 'cookie',
+    'card_number', 'cardnumber', 'cvv', 'cvc', 'pan', 'expiry', 'iban', 'cnic',
+})
+
+
+def _sanitize_validation_value(val, *, force_redact: bool = False):
+    if force_redact:
+        return '[REDACTED]'
+    if isinstance(val, dict):
+        return {
+            k: _sanitize_validation_value(
+                v,
+                force_redact=any(s in str(k).lower() for s in _SENSITIVE_VALIDATION_KEYS),
+            )
+            for k, v in val.items()
+        }
+    if isinstance(val, list):
+        return [_sanitize_validation_value(item) for item in val]
+    return val
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, error: RequestValidationError):
     if request.url.path.startswith(('/api/v1/auth/', '/api/v1/vendor/auth/')):
         # Do not reflect passwords from invalid request bodies in errors.
         return JSONResponse({'detail': 'Invalid login request'}, status_code=422)
-    return await request_validation_exception_handler(request, error)
+    sanitized_errors = []
+    for err in error.errors():
+        item = dict(err)
+        loc = [str(part).lower() for part in item.get('loc', ())]
+        loc_sensitive = any(any(s in part for s in _SENSITIVE_VALIDATION_KEYS) for part in loc)
+        if 'input' in item:
+            item['input'] = _sanitize_validation_value(item['input'], force_redact=loc_sensitive)
+        sanitized_errors.append(item)
+    return JSONResponse({'detail': jsonable_encoder(sanitized_errors)}, status_code=422)
 
 
 @app.exception_handler(OperationalError)

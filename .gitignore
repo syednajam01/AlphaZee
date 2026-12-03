@@ -6,13 +6,21 @@ frontend/node_modules/
 dist/
 frontend/dist/
 
-# Local env / cache
+# Local env / cache / audit
 .env
+.env.*
+!.env*.example
 .env.local
 .env.production
 .env.docker.local
 .env.browser-test
 .local/
+AUDIT.md
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
 .DS_Store
 Thumbs.db
 *.log
@@ -49,7 +57,12 @@ htmlcov/
 # .env.example IS committed — it contains only documented placeholders.
 # .env is NOT committed — it contains real credentials.
 backend/.env
+backend/.env.*
+!backend/.env*.example
 backend/.env.local
+frontend/.env
+frontend/.env.*
+!frontend/.env*.example
 .env.local
 
 # ── Alembic ───────────────────────────────────────────────────────────────────

@@ -87,6 +87,7 @@ class SupplierQuickProvisionRequest(BaseModel):
 
 class VendorProfileUpdateRequest(BaseModel):
     """Payload submitted by vendor to complete onboarding and update business profile."""
+    model_config = ConfigDict(extra='forbid')
 
     contact_person: str = Field(min_length=2, max_length=128)
     business_type: Optional[str] = Field(default=None, max_length=64)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.promotions import Coupon
@@ -99,13 +99,22 @@ def validate_coupon(
 
 
 def record_coupon_usage(db: Session, code: str) -> None:
-    """Increment the usage counter on an applied coupon."""
+    """Atomically increment coupon usage only if active and within usage_limit."""
     clean_code = code.strip().upper()
-    stmt = select(Coupon).where(Coupon.code == clean_code)
-    coupon = db.scalars(stmt).first()
-    if coupon is not None:
-        coupon.times_used += 1
-        db.flush()
+    stmt = (
+        update(Coupon)
+        .where(
+            Coupon.code == clean_code,
+            Coupon.is_active.is_(True),
+            or_(Coupon.usage_limit.is_(None), Coupon.times_used < Coupon.usage_limit),
+        )
+        .values(times_used=Coupon.times_used + 1)
+        .returning(Coupon.times_used)
+    )
+    updated = db.execute(stmt).first()
+    if updated is None:
+        raise ValueError(f"Coupon code '{clean_code}' usage limit has been reached or is no longer active.")
+    db.flush()
 
 
 def create_coupon(

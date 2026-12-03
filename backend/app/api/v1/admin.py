@@ -9,6 +9,7 @@ Handles:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -905,11 +906,12 @@ def quick_provision_supplier_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(err),
         ) from err
-    except Exception as err:
+    except Exception:
         db.rollback()
+        logging.getLogger("alphazee.admin").exception("Failed to quick-provision supplier")
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to provision supplier: {str(err)}",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to provision supplier right now. Please try again.",
         )
 
     return SupplierResponseSchema(

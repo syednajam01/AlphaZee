@@ -102,6 +102,10 @@ def consume_checkout_abandonment(db: Session, request: Request) -> None:
     _consume_attempts(db, ((f'checkout-abandon:{client_address(request)}', 12),))
 
 
+def consume_coupon_validate_attempt(db: Session, request: Request) -> None:
+    _consume_attempts(db, ((f'coupon-validate:{client_address(request)}', 30),))
+
+
 def _consume_attempts(db: Session, scopes: tuple[tuple[str, int], ...]) -> None:
     now = _now()
     cutoff = now - timedelta(minutes=15)
@@ -114,7 +118,7 @@ def _consume_attempts(db: Session, scopes: tuple[tuple[str, int], ...]) -> None:
         }).returning(OrderAccessAttempt.attempts))
         if int(count) > limit:
             db.commit()
-            raise HTTPException(429, 'Too many access attempts. Try again later.')
+            raise HTTPException(429, 'Too many access attempts. Try again later.', headers={'Retry-After': '900'})
     db.commit()
 
 
