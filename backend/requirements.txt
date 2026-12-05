@@ -9,6 +9,6 @@ python-dotenv==1.2.2
 Pillow==13.0.0
 pillow-heif==1.8.1
 python-multipart==0.0.32
-azure-identity==1.27.0
+azure-identity==1.27.1
 azure-storage-blob==12.31.1
 redis==7.4.1
