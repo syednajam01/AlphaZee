@@ -57,13 +57,13 @@
 
 	@admin_redirect_root {
 		path /admin /admin/
-		expression `"{$ADMIN_DOMAIN:}" != ""`
+		expression `"{$ADMIN_DOMAIN:}" != "" && "{$ADMIN_DOMAIN:}" != "http://admin.alphazee.invalid"`
 	}
 	redir @admin_redirect_root https://{$ADMIN_DOMAIN:admin.alphazee.invalid}/ 308
 
 	@admin_redirect_subpath {
 		path /admin/*
-		expression `"{$ADMIN_DOMAIN:}" != ""`
+		expression `"{$ADMIN_DOMAIN:}" != "" && "{$ADMIN_DOMAIN:}" != "http://admin.alphazee.invalid"`
 	}
 	handle @admin_redirect_subpath {
 		uri strip_prefix /admin

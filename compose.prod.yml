@@ -107,7 +107,7 @@ services:
       target: production
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
-      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-http://admin.alphazee.invalid}
     command:
       - sh
       - -ec
