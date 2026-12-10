@@ -78,7 +78,7 @@ jobs:
           python3 ops/scan_release_images.py
           python3 ops/ci_packaging.py
           docker run -d --name release-check-web -p 8080:80 -e SITE_DOMAIN=:80 alphazee-ci-web
-          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8080/release.json >/dev/null && break; sleep 0.5; done
+          for _ in $(seq 1 20); do curl -sf http://127.0.0.1:8080/release.json >/dev/null && break; sleep 0.5; done
           NODE_PATH=/tmp/browser-ci/node_modules node ops/browser_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/admin_mobile_smoke.cjs
           NODE_PATH=/tmp/browser-ci/node_modules node ops/navbar_smoke.cjs
