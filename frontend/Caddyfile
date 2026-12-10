@@ -8,7 +8,7 @@
 	}
 }
 
-{$SITE_DOMAIN} {
+(alphazee_common) {
 	encode zstd gzip
 	@dotfiles path /.env* /.git*
 	respond @dotfiles 404
@@ -16,18 +16,6 @@
 	header @release Cache-Control "no-store"
 
 	handle /api/* {
-		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
-			header_up X-AlphaZee-Client-IP {http.request.remote.host}
-		}
-	}
-
-	handle /sitemap.xml {
-		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
-			header_up X-AlphaZee-Client-IP {http.request.remote.host}
-		}
-	}
-
-	handle /robots.txt {
 		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
 			header_up X-AlphaZee-Client-IP {http.request.remote.host}
 		}
@@ -57,6 +45,43 @@
 		}
 	}
 
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+{$SITE_DOMAIN} {
+	import alphazee_common
+
+	@admin_redirect_root {
+		path /admin /admin/
+		expression `"{$ADMIN_DOMAIN:}" != ""`
+	}
+	redir @admin_redirect_root https://{$ADMIN_DOMAIN:admin.alphazee.invalid}/ 308
+
+	@admin_redirect_subpath {
+		path /admin/*
+		expression `"{$ADMIN_DOMAIN:}" != ""`
+	}
+	handle @admin_redirect_subpath {
+		uri strip_prefix /admin
+		redir https://{$ADMIN_DOMAIN:admin.alphazee.invalid}{uri} 308
+	}
+
+	handle /sitemap.xml {
+		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
+			header_up X-AlphaZee-Client-IP {http.request.remote.host}
+		}
+	}
+
+	handle /robots.txt {
+		reverse_proxy {$ALPHAZEE_API_UPSTREAM:api:8000} {
+			header_up X-AlphaZee-Client-IP {http.request.remote.host}
+		}
+	}
+
 	handle {
 		root * {$ALPHAZEE_WEB_ROOT:/srv}
 		@spa_shell {
@@ -66,10 +91,29 @@
 		try_files {path} /index.html
 		file_server
 	}
+}
 
-	header {
-		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
-		-Server
+{$ADMIN_DOMAIN:http://admin.alphazee.invalid} {
+	import alphazee_common
+
+	header X-Robots-Tag "noindex, nofollow"
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "User-agent: *\nDisallow: /\n" 200
+	}
+
+	handle /sitemap.xml {
+		respond 404
+	}
+
+	handle {
+		root * {$ALPHAZEE_WEB_ROOT:/srv}
+		@spa_shell {
+			not path /assets/* /images/* /favicon.svg /release.json /robots.txt
+		}
+		header @spa_shell Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
 	}
 }

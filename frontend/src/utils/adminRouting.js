@@ -1,0 +1,73 @@
+const ADMIN_SECTIONS = new Set([
+  'overview', 'products', 'collections', 'hero', 'media', 'inventory',
+  'suppliers', 'orders', 'returns', 'coupons', 'expenses', 'reports', 'settings',
+]);
+
+function currentHostname(hostname) {
+  if (typeof hostname === 'string') return hostname.trim().toLowerCase();
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname.trim().toLowerCase();
+  }
+  return '';
+}
+
+export function isAdminSubdomain(hostname) {
+  const host = currentHostname(hostname);
+  return host.startsWith('admin.') && host.length > 'admin.'.length;
+}
+
+export function adminBasePath(hostname) {
+  return isAdminSubdomain(hostname) ? '' : '/admin';
+}
+
+export function adminPath(subpath = '', hostname) {
+  const clean = String(subpath || '').replace(/^\/+/, '');
+  if (isAdminSubdomain(hostname)) {
+    return clean && clean !== 'overview' ? `/${clean}` : '/';
+  }
+  return clean && clean !== 'overview' ? `/admin/${clean}` : '/admin';
+}
+
+export function adminSection(pathname, hostname) {
+  const raw = String(pathname || '');
+  const path = raw.replace(/\/+$/, '');
+  if (isAdminSubdomain(hostname)) {
+    const normalized = (path === '/admin' || path.startsWith('/admin/'))
+      ? path.slice('/admin'.length)
+      : path;
+    if (normalized === '' || normalized === '/') return 'overview';
+    if (/^\/suppliers\/[^/]+\/ledger$/.test(normalized)) return 'suppliers';
+    const section = normalized.slice(1);
+    return ADMIN_SECTIONS.has(section) ? section : 'not-found';
+  }
+  if (path === '/admin') return 'overview';
+  if (/^\/admin\/suppliers\/[^/]+\/ledger$/.test(path)) return 'suppliers';
+  const section = path.slice('/admin/'.length);
+  return path.startsWith('/admin/') && ADMIN_SECTIONS.has(section) ? section : 'not-found';
+}
+
+export function normalizeAdminSubdomainPath(pathname, search = '', hostname) {
+  if (!isAdminSubdomain(hostname)) return null;
+  const raw = String(pathname || '');
+  if (raw === '/admin' || raw === '/admin/') return `/${search || ''}`;
+  if (raw.startsWith('/admin/')) return `${raw.slice('/admin'.length)}${search || ''}`;
+  return null;
+}
+
+export function supplierLedgerHandle(pathname, hostname) {
+  const raw = String(pathname || '').replace(/\/+$/, '');
+  const match = isAdminSubdomain(hostname)
+    ? raw.match(/^(?:\/admin)?\/suppliers\/([^/]+)\/ledger$/)
+    : raw.match(/^\/admin\/suppliers\/([^/]+)\/ledger$/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function storefrontHomeUrl(locationObj) {
+  const loc = locationObj || (typeof window !== 'undefined' ? window.location : null);
+  const host = currentHostname(loc?.hostname);
+  if (!isAdminSubdomain(host)) return '/';
+  const protocol = loc?.protocol || 'https:';
+  const rootHost = host.slice('admin.'.length);
+  const port = loc?.port ? `:${loc.port}` : '';
+  return `${protocol}//${rootHost}${port}/`;
+}

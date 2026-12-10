@@ -50,8 +50,9 @@ services:
         DEBUG: "false"
         TEST_CHECKOUT_ENABLED: "false"
         PRODUCTION_CHECKOUT_ENABLED: ${PRODUCTION_CHECKOUT_ENABLED:-false}
-        ALLOWED_ORIGINS: https://${SITE_DOMAIN:?Set SITE_DOMAIN}
+        ALLOWED_ORIGINS: https://${SITE_DOMAIN:?Set SITE_DOMAIN}${ADMIN_DOMAIN:+,https://${ADMIN_DOMAIN}}
         SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
+        ADMIN_DOMAIN: ${ADMIN_DOMAIN:-}
         TRUSTED_REVERSE_PROXY_HOST: web
         PRODUCTION_MAINTENANCE_ENABLED: "true"
         CATALOG_UPLOAD_ACCOUNT: ${CATALOG_UPLOAD_ACCOUNT:-}
@@ -106,6 +107,7 @@ services:
       target: production
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-}
     command:
       - sh
       - -ec

@@ -1,14 +1,8 @@
 import { createAdminConsoleModal } from './AdminConsole.js';
+import { adminPath, adminSection as resolveAdminSection, normalizeAdminSubdomainPath } from '../utils/adminRouting.js';
 
-const sections = new Set(['overview', 'products', 'collections', 'hero', 'media', 'inventory',
-  'suppliers', 'orders', 'returns', 'coupons', 'expenses', 'reports', 'settings']);
-
-export function adminSection(pathname) {
-  const path = pathname.replace(/\/+$/, '');
-  if (path === '/admin') return 'overview';
-  if (/^\/admin\/suppliers\/[^/]+\/ledger$/.test(path)) return 'suppliers';
-  const section = path.slice('/admin/'.length);
-  return path.startsWith('/admin/') && sections.has(section) ? section : 'not-found';
+export function adminSection(pathname, hostname) {
+  return resolveAdminSection(pathname, hostname);
 }
 
 export function initAdminDashboard() {
@@ -16,7 +10,8 @@ export function initAdminDashboard() {
   document.documentElement?.classList?.add('admin-body-lock');
   document.body?.classList?.add('admin-body-lock');
   root?.classList?.add('admin-app-lock');
-  let currentPath = window.location.pathname + (window.location.search || '');
+  const normalizedSubdomainPath = normalizeAdminSubdomainPath(window.location.pathname, window.location.search || '');
+  let currentPath = normalizedSubdomainPath || (window.location.pathname + (window.location.search || ''));
   let index = 0;
   let restoringHistory = false;
   window.history.replaceState({ ...window.history.state, adminIndex: index }, '', currentPath);
@@ -25,7 +20,7 @@ export function initAdminDashboard() {
     initialTab: internalTab(adminSection(window.location.pathname)),
     onNavigate(tab) {
       const section = tab === 'analytics' ? 'reports' : tab;
-      const path = section === 'overview' ? '/admin' : `/admin/${section}`;
+      const path = adminPath(section);
       window.history.pushState({ adminIndex: ++index }, '', path);
       currentPath = path;
       dashboard.selectTab(tab, { checkDirty: false });

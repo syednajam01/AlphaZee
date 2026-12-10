@@ -1,5 +1,6 @@
 import { createOverlay } from '../utils/overlay.js';
 import { createBrandLogo } from './BrandLogo.js';
+import { adminPath, storefrontHomeUrl, supplierLedgerHandle } from '../utils/adminRouting.js';
 import {
   fetchAdminOverview,
   fetchAdminInventory,
@@ -678,7 +679,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
           </form>
 
           <div class="admin-login-footer">
-            <a href="/" class="admin-return-store-link">
+            <a href="${escapeHtml(storefrontHomeUrl())}" class="admin-return-store-link">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
               Return to Storefront
             </a>
@@ -1062,7 +1063,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         </form>
 
         <div class="ord-header-actions">
-          ${orderId ? '<a class="admin-return-link" href="/admin/orders">Show all orders</a>' : ''}
+          ${orderId ? `<a class="admin-return-link" href="${adminPath('orders')}">Show all orders</a>` : ''}
           <button id="btn-review-expired-orders" class="ord-header-btn" data-tooltip="Check & flag expired bank transfers" aria-label="Check & flag expired bank transfers" title="Check & flag expired bank transfers">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             <span>Check Expired Bank</span>
@@ -2704,7 +2705,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
 
       container.querySelector('#btn-back-to-suppliers')?.addEventListener('click', () => {
         if (typeof window !== 'undefined' && window.history?.pushState) {
-          window.history.pushState({}, '', '/admin/suppliers');
+          window.history.pushState({}, '', adminPath('suppliers'));
         }
         renderSuppliersTab(container, viewGeneration);
       });
@@ -2726,7 +2727,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       `;
       container.querySelector('#btn-back-to-suppliers')?.addEventListener('click', () => {
         if (typeof window !== 'undefined' && window.history?.pushState) {
-          window.history.pushState({}, '', '/admin/suppliers');
+          window.history.pushState({}, '', adminPath('suppliers'));
         }
         renderSuppliersTab(container, viewGeneration);
       });
@@ -2735,9 +2736,9 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
 
   async function renderSuppliersTab(container, view) {
     const pathname = (typeof window !== 'undefined' && window.location?.pathname) ? window.location.pathname : '';
-    const ledgerMatch = pathname.match(/^\/admin\/suppliers\/([^/]+)\/ledger$/);
-    if (ledgerMatch) {
-      const handle = decodeURIComponent(ledgerMatch[1]);
+    const ledgerHandle = supplierLedgerHandle(pathname);
+    if (ledgerHandle) {
+      const handle = ledgerHandle;
       await renderDedicatedSupplierLedger(container, view, handle);
       return;
     }
@@ -3002,7 +3003,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         btn.addEventListener('click', () => {
           const handle = btn.getAttribute('data-handle');
           if (typeof window !== 'undefined' && window.history?.pushState) {
-            window.history.pushState({}, '', `/admin/suppliers/${encodeURIComponent(handle)}/ledger`);
+            window.history.pushState({}, '', adminPath(`suppliers/${encodeURIComponent(handle)}/ledger`));
           }
           renderSuppliersTab(container, viewGeneration);
         });

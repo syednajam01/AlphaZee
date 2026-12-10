@@ -252,6 +252,22 @@ class ReleaseTransaction(unittest.TestCase):
         self.deployer.compose.assert_called_once()
         self.assertEqual(self.deployer.compose.call_args.args[-1], 'redis')
 
+    def test_set_edge_route_substitutes_admin_domain_from_env_file(self):
+        template = (OPS.parent / 'frontend/Caddyfile').read_text(encoding='utf-8')
+        tpl_path = self.root / 'Caddyfile'
+        tpl_path.write_text(template, encoding='utf-8')
+        env_path = self.root / '.env.snapshot'
+        env_path.write_text('SITE_DOMAIN=alphazee.tech\nADMIN_DOMAIN=admin.alphazee.tech\n', encoding='utf-8')
+        target = {'slot': 'green', 'sha': 'a' * 40, 'edge_template': str(tpl_path), 'env_file': str(env_path)}
+        fallback = {'slot': 'blue', 'sha': 'b' * 40, 'edge_template': str(tpl_path)}
+        loaded = {}
+        self.deployer.load_edge = lambda edge, content: loaded.update(edge=edge, content=content)
+        deploy.Deployer.set_edge_route(self.deployer, 'edge-1', target, fallback)
+        self.assertIn('admin.alphazee.tech {', loaded['content'])
+        self.assertIn('https://admin.alphazee.tech/', loaded['content'])
+        self.assertNotIn('{$ADMIN_DOMAIN:http://admin.alphazee.invalid}', loaded['content'])
+        self.assertNotIn('{$ADMIN_DOMAIN:}', loaded['content'])
+
 
 class Validation(unittest.TestCase):
     def test_mutable_foreign_or_malformed_images_rejected(self):

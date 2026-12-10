@@ -2,6 +2,7 @@ import './styles/main.css';
 import { initApp as initStorefrontApp } from './app.js';
 import { startStorefront } from './utils/startup.js';
 import { initStorefrontTheme } from './utils/theme.js';
+import { isAdminSubdomain } from './utils/adminRouting.js';
 
 initStorefrontTheme();
 
@@ -30,7 +31,7 @@ else fonts?.addEventListener('load', () => { fonts.media = 'all'; }, { once: tru
 
 startStorefront(() => {
   const path = window.location.pathname;
-  if (path === '/admin' || path.startsWith('/admin/')) {
+  if (isAdminSubdomain() || path === '/admin' || path.startsWith('/admin/')) {
     return import('./components/AdminDashboard.js').then(module => ({ initApp: module.initAdminDashboard }));
   }
   if (path === '/vendor' || path.startsWith('/vendor/')) {

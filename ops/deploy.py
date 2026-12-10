@@ -643,6 +643,24 @@ class Deployer:
             raise DeploymentError('Invalid storefront release')
         return '/config/alphazee-releases/' + sha
 
+    @staticmethod
+    def read_env_value(env_file, key):
+        if not env_file:
+            return ''
+        path = Path(env_file)
+        if not path.is_file():
+            return ''
+        pattern = re.compile(r'^[ \t]*(?:export[ \t]+)?' + re.escape(key) + r'[ \t]*=[ \t]*(.*?)[ \t]*$')
+        value = ''
+        for line in path.read_text(encoding='utf-8').splitlines():
+            match = pattern.match(line)
+            if match:
+                raw = match.group(1).strip()
+                if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {'"', "'"}:
+                    raw = raw[1:-1].strip()
+                value = raw
+        return value
+
     def set_edge_route(self, edge, target, fallback):
         if target.get('slot'):
             template = Path(target['edge_template']).read_text(encoding='utf-8')
@@ -657,6 +675,11 @@ class Deployer:
             if token not in template:
                 raise DeploymentError('The storefront image lacks the rolling release configuration')
             template = template.replace(token, value)
+        admin_domain = self.read_env_value(target.get('env_file') or self.environment, 'ADMIN_DOMAIN').lower()
+        if admin_domain:
+            template = template.replace('{$ADMIN_DOMAIN:http://admin.alphazee.invalid}', admin_domain)
+            template = template.replace('{$ADMIN_DOMAIN:admin.alphazee.invalid}', admin_domain)
+            template = template.replace('{$ADMIN_DOMAIN:}', admin_domain)
         self.load_edge(edge, template)
 
     @staticmethod

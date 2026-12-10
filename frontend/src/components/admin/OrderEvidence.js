@@ -1,6 +1,7 @@
 import {escapeHtml as esc, sanitizeMediaUrl} from '../../utils/dom.js';
 import {formatPkr} from '../../utils/money.js';
 import {verifyOrderPayment, recoverAdminOrderAccess} from '../../utils/api.js';
+import {adminPath} from '../../utils/adminRouting.js';
 
 function receiptLink(receipt) {
   if (/^\/api\/v1\/orders\/[^/]+\/payment-evidence\/[a-f0-9]{64}$/.test(receipt.receipt_image_url || '')) {
@@ -59,7 +60,7 @@ export function mountAccessRecovery(panel, order, {isCurrent,onIssued=()=>{}}) {
 }
 
 export function returnEvidence(ret) {
-  return `<details><summary>Return references and refund history</summary><p>Order <a href="/admin/orders?order_id=${encodeURIComponent(ret.order_id)}">${esc(ret.order_id)}</a> · line ${esc(ret.order_line_id)}</p>
+  return `<details><summary>Return references and refund history</summary><p>Order <a href="${adminPath(`orders?order_id=${encodeURIComponent(ret.order_id)}`)}">${esc(ret.order_id)}</a> · line ${esc(ret.order_line_id)}</p>
     <p>${esc(ret.inspection_notes || 'No inspection notes recorded.')}</p>
     <ul>${(ret.refund_executions || []).map(r=>`<li>${esc(formatPkr(r.amount_minor))} · ${esc(r.channel)} · ${esc(r.reference)} · ${esc(r.executed_at)}</li>`).join('') || '<li>No executed refund payments recorded.</li>'}</ul></details>`;
 }

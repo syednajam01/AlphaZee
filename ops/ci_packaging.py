@@ -235,13 +235,24 @@ def main():
         if compose.returncode:
             return compose.returncode
         args = ['docker', 'run', '--rm']
-        for key in ('POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'DATABASE_URL', 'SITE_DOMAIN',
+        for key in ('POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'DATABASE_URL', 'SITE_DOMAIN', 'ADMIN_DOMAIN',
                     'APP_ENV', 'DEBUG', 'TEST_CHECKOUT_ENABLED', 'ALLOWED_ORIGINS', 'PRODUCTION_CHECKOUT_ENABLED',
                     'MIGRATION_DATABASE_URL', 'RUNTIME_DATABASE_URL'):
             args += ['-e', key]
         return subprocess.run(args + [api_image, 'python', 'scripts/check_production_deployment.py'],
                               env=values, capture_output=True).returncode
     assert validate(env) == 0, 'Valid production fixture rejected'
+    assert validate(dict(env, ADMIN_DOMAIN='admin.ci.alphazee.tech',
+                         ALLOWED_ORIGINS='https://ci.alphazee.tech,https://admin.ci.alphazee.tech')) == 0, (
+        'Valid production fixture with ADMIN_DOMAIN rejected'
+    )
+    assert validate(dict(env, ADMIN_DOMAIN='admin.ci.alphazee.tech')) != 0, (
+        'Mismatched ALLOWED_ORIGINS with ADMIN_DOMAIN accepted'
+    )
+    assert validate(dict(env, ADMIN_DOMAIN='ci.alphazee.tech',
+                         ALLOWED_ORIGINS='https://ci.alphazee.tech,https://ci.alphazee.tech')) != 0, (
+        'Duplicate SITE_DOMAIN as ADMIN_DOMAIN accepted'
+    )
     assert validate(dict(env, DEBUG='true')) != 0, 'Debug deployment accepted'
     assert validate(dict(env, TEST_CHECKOUT_ENABLED='true')) != 0, 'Test checkout accepted'
     assert validate(dict(env, POSTGRES_PASSWORD='weak')) != 0, 'Mismatched credentials accepted'
