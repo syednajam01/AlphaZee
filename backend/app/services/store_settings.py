@@ -152,7 +152,7 @@ def get_public_store_settings_with_version(db: Session) -> tuple[PublicStoreSett
     if cache.cache_enabled():
         scope = cache.db_scope(db)
         set_ep, cat_ep = cache.get_epochs_for_scope(scope, 'set', 'cat')
-        redis_key = f'az:v1:{scope}:settings:{set_ep}:{cat_ep}'
+        redis_key = cache.cust_key(scope, 'settings', set_ep, cat_ep)
         cached_remote = cache.get_json(redis_key)
         if isinstance(cached_remote, dict) and 'version' in cached_remote and 'payload' in cached_remote:
             try:
@@ -245,9 +245,21 @@ def get_public_store_settings(db: Session) -> PublicStoreSettingsResponse:
 
 
 def get_admin_store_settings(db: Session) -> AdminStoreSettingsResponse:
+    redis_key: str | None = None
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        set_ep, cat_ep = cache.get_epochs_for_scope(scope, 'set', 'cat')
+        redis_key = cache.admin_key(scope, 'store_settings', set_ep, cat_ep)
+        cached_remote = cache.get_json(redis_key)
+        if isinstance(cached_remote, dict):
+            try:
+                return AdminStoreSettingsResponse.model_validate(cached_remote)
+            except Exception:
+                pass
+
     settings = get_or_create_store_settings(db)
     logo_url = _resolve_logo_url(settings.logo_media_id, db)
-    return AdminStoreSettingsResponse(
+    result = AdminStoreSettingsResponse(
         id=settings.id,
         brand_name=settings.brand_name,
         tagline=settings.tagline,
@@ -302,6 +314,9 @@ def get_admin_store_settings(db: Session) -> AdminStoreSettingsResponse:
         updated_at=settings.updated_at,
         updated_by_user_id=settings.updated_by_user_id,
     )
+    if redis_key:
+        cache.set_json(redis_key, result.model_dump(mode='json'), 300)
+    return result
 
 
 def update_store_settings(

@@ -50,7 +50,7 @@ def sitemap_xml(request: Request, db: Session = Depends(get_db)) -> Response:
     if cache.cache_enabled():
         scope = cache.db_scope(db)
         cat_ep = cache.get_epochs_for_scope(scope, "cat")[0]
-        cache_key = f"az:v1:{scope}:sitemap:{cat_ep}"
+        cache_key = cache.cust_key(scope, "sitemap", cat_ep)
         cached = cache.get_bytes(cache_key)
         if cached is not None:
             return Response(

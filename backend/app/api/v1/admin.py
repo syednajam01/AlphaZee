@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.v1.orders import _order_to_response
 from app.config import settings
+from app.services import cache
 from app.database import get_db
 from app.models.catalog import Variant, Product
 from app.models.inventory import InventoryBalance, StockReservation, SupplierVariant
@@ -120,6 +121,7 @@ from app.services.shipments import (
     reconcile_legacy_stock,
 )
 from app.dependencies.auth import OwnerPrincipal, require_owner_session
+from app.config import settings
 from app.services import cache
 from app.services.order_access import issue_access, revoke_order_access
 
@@ -736,6 +738,17 @@ def list_suppliers_endpoint(
     include_internal: bool = False,
     db: Session = Depends(get_db),
 ) -> SupplierListResponse:
+    cache_key: str | None = None
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        adm_sup_ep = cache.get_epochs_for_scope(scope, "adm_sup")[0]
+        cache_key = cache.admin_key(scope, "suppliers", adm_sup_ep, "all" if include_internal else "ext")
+        cached = cache.get_json(cache_key)
+        if isinstance(cached, dict):
+            try:
+                return SupplierListResponse.model_validate(cached)
+            except Exception:
+                pass
     stmt = select(Supplier).order_by(Supplier.name.asc())
     if not include_internal:
         stmt = stmt.where(Supplier.supplier_type != "alphazee_internal")
@@ -764,7 +777,7 @@ def list_suppliers_endpoint(
     )
     username_map = {row.vendor_id: row.username for row in db.execute(vu_stmt).all()}
 
-    return SupplierListResponse(
+    result = SupplierListResponse(
         suppliers=[
             SupplierResponseSchema(
                 id=s.id,
@@ -794,6 +807,9 @@ def list_suppliers_endpoint(
         ],
         total=len(suppliers),
     )
+    if cache_key:
+        cache.set_json(cache_key, result.model_dump(mode="json"), 300)
+    return result
 
 
 @router.post(

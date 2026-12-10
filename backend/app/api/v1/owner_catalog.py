@@ -9,6 +9,7 @@ from app.dependencies.auth import require_owner_session
 from app.models.catalog import Product, Collection, Variant
 from app.schemas.owner_catalog import ProductCreate, ProductUpdate, VersionCommand, CollectionCreate, CollectionUpdate, CollectionReorder
 from app.services import owner_catalog as service
+from app.services import cache
 
 router = APIRouter(prefix='/admin', tags=['Owner catalog'], dependencies=[Depends(require_owner_session)])
 
@@ -95,6 +96,14 @@ def delete_product(product_id: str, db: Session = Depends(get_db)):
 def collections(db: Session = Depends(get_db)):
     from sqlalchemy import func
     from app.models.catalog import ProductCollection
+    cache_key: str | None = None
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        adm_col_ep = cache.get_epochs_for_scope(scope, 'adm_col')[0]
+        cache_key = cache.admin_key(scope, 'collections', adm_col_ep)
+        cached = cache.get_json(cache_key)
+        if isinstance(cached, dict) and 'collections' in cached:
+            return cached
     rows = db.scalars(select(Collection).order_by(Collection.display_order, Collection.id)).all()
     counts = dict(db.execute(
         select(ProductCollection.collection_id, func.count(ProductCollection.product_id))
@@ -105,7 +114,10 @@ def collections(db: Session = Depends(get_db)):
         d = service.collection_response(c)
         d['product_count'] = counts.get(c.id, 0)
         cols.append(d)
-    return {'collections': cols, 'total': len(rows)}
+    payload = {'collections': cols, 'total': len(rows)}
+    if cache_key:
+        cache.set_json(cache_key, payload, 600)
+    return payload
 
 
 @router.post('/collections', status_code=201)

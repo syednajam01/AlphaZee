@@ -22,6 +22,7 @@ from app.schemas.media import (
 )
 from app.services import media as service
 from app.services import media_storage as storage
+from app.services import cache
 from app.services.http_cache import etag_matches
 from app.services.catalog_blob import BLOCK_SIZE, CatalogOriginals, managed_blob_service
 from app.services.owner_catalog import CatalogError, product_response, collection_response
@@ -158,20 +159,23 @@ def library(
     q: str | None = Query(None),
     kind: str | None = Query(None),
 ):
-    statement = select(MediaAsset).where(MediaAsset.state == 'ready')
-    if q and q.strip():
-        statement = statement.where(MediaAsset.original_name.ilike(f'%{q.strip()}%'))
-    if kind and kind in ('image', 'video'):
-        statement = statement.where(MediaAsset.kind == kind)
-    total = db.scalar(select(func.count()).select_from(statement.subquery()))
-    rows = list(db.scalars(statement.order_by(MediaAsset.created_at.desc(), MediaAsset.id).offset((page-1)*page_size).limit(page_size)))
-    usages = service.usages_bulk(db, [a.id for a in rows])
-    return {'assets': [service.owner_asset(a, usage_data=usages[a.id]) for a in rows], 'total': total, 'page': page, 'page_size': page_size}
+    return service.get_cached_admin_media_page(db, page=page, page_size=page_size, q=q, kind=kind)
 
 
 @router.get('/hero/slides')
 def get_hero_slides(db: Session = Depends(get_db)):
-    return {'slides': service.list_hero_slides(db, include_disabled=True)}
+    cache_key: str | None = None
+    if cache.cache_enabled():
+        scope = cache.db_scope(db)
+        adm_hero_ep, cat_ep = cache.get_epochs_for_scope(scope, 'adm_hero', 'cat')
+        cache_key = cache.admin_key(scope, 'hero_slides', adm_hero_ep, cat_ep)
+        cached = cache.get_json(cache_key)
+        if isinstance(cached, dict) and 'slides' in cached:
+            return cached
+    payload = {'slides': service.list_hero_slides(db, include_disabled=True)}
+    if cache_key:
+        cache.set_json(cache_key, payload, 600)
+    return payload
 
 
 @router.post('/hero/slides', status_code=201)
@@ -226,22 +230,30 @@ def collection_media(collection_id: str, payload: CollectionMediaCommand, db: Se
 
 @router.post('/{asset_id}/poster')
 def poster(asset_id: str, payload: PosterCommand, db: Session = Depends(get_db)):
-    return persist(db, lambda: service.set_poster(db, asset_id, payload), service.owner_asset)
+    result = persist(db, lambda: service.set_poster(db, asset_id, payload), service.owner_asset)
+    service.warm_admin_recent_media_cache(db, kinds=(None, result.get('kind')))
+    return result
 
 
 @router.post('/{asset_id}/rename')
 def rename(asset_id: str, payload: MediaRenameCommand, db: Session = Depends(get_db)):
-    return persist(db, lambda: service.rename_asset(db, asset_id, payload), lambda a: service.owner_asset(a, db))
+    result = persist(db, lambda: service.rename_asset(db, asset_id, payload), lambda a: service.owner_asset(a, db))
+    service.warm_admin_recent_media_cache(db, kinds=(None, result.get('kind')))
+    return result
 
 
 @router.post('/{asset_id}/framing')
 def framing(asset_id: str, payload: MediaFramingCommand, db: Session = Depends(get_db)):
-    return persist(db, lambda: service.update_media_framing(db, asset_id, payload), lambda a: service.owner_asset(a, db))
+    result = persist(db, lambda: service.update_media_framing(db, asset_id, payload), lambda a: service.owner_asset(a, db))
+    service.warm_admin_recent_media_cache(db, kinds=(None, result.get('kind')))
+    return result
 
 
 @router.post('/{asset_id}/delete')
 def remove(asset_id: str, payload: StrictCommand, db: Session = Depends(get_db)):
-    return persist(db, lambda: service.delete_asset(db, asset_id, payload), lambda result: result)
+    result = persist(db, lambda: service.delete_asset(db, asset_id, payload), lambda res: res)
+    service.warm_admin_recent_media_cache(db)
+    return result
 
 
 @router.get('/{asset_id}')

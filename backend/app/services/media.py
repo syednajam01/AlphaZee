@@ -294,6 +294,7 @@ def ingest(db, upload, owner=None, *, authorize_publication=None, job=None):
         result = owner_asset(asset)
         commit_started = True
         db.commit()
+        warm_admin_recent_media_cache(db, kinds=(None, asset.kind))
         return result
     except Exception:
         db.rollback()
@@ -847,3 +848,81 @@ def cleanup(db, minimum_age_hours=24, dry_run=True):
             if not dry_run: path.unlink(missing_ok=True)
     db.commit()
     return {'dry_run': dry_run, 'minimum_age_hours': minimum_age_hours, 'files': candidates}
+
+
+ADMIN_RECENT_MEDIA_LIMIT = 20
+ADMIN_RECENT_MEDIA_TTL_SECONDS = 600
+
+
+def query_admin_media_page(
+    db,
+    *,
+    page: int = 1,
+    page_size: int = 10,
+    q: str | None = None,
+    kind: str | None = None,
+) -> dict:
+    statement = select(MediaAsset).where(MediaAsset.state == 'ready')
+    if q and q.strip():
+        statement = statement.where(MediaAsset.original_name.ilike(f'%{q.strip()}%'))
+    if kind and kind in ('image', 'video'):
+        statement = statement.where(MediaAsset.kind == kind)
+    total = db.scalar(select(func.count()).select_from(statement.subquery()))
+    rows = list(
+        db.scalars(
+            statement.order_by(MediaAsset.created_at.desc(), MediaAsset.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    usages = usages_bulk(db, [a.id for a in rows])
+    return {
+        'assets': [owner_asset(a, usage_data=usages[a.id]) for a in rows],
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+    }
+
+
+def get_cached_admin_media_page(
+    db,
+    *,
+    page: int = 1,
+    page_size: int = 10,
+    q: str | None = None,
+    kind: str | None = None,
+) -> dict:
+    normalized_kind = kind if kind in ('image', 'video') else None
+    is_default_recent = page == 1 and page_size <= ADMIN_RECENT_MEDIA_LIMIT and not (q and q.strip())
+    cache_key: str | None = None
+    if is_default_recent and cache.cache_enabled():
+        scope = cache.db_scope(db)
+        adm_media_ep = cache.get_epochs_for_scope(scope, 'adm_media')[0]
+        cache_key = cache.admin_key(scope, 'media_recent', adm_media_ep, normalized_kind or 'all', str(page_size))
+        cached = cache.get_json(cache_key)
+        if isinstance(cached, dict) and 'assets' in cached:
+            return cached
+    payload = query_admin_media_page(db, page=page, page_size=page_size, q=q, kind=normalized_kind)
+    if cache_key:
+        cache.set_json(cache_key, payload, ADMIN_RECENT_MEDIA_TTL_SECONDS)
+    return payload
+
+
+def warm_admin_recent_media_cache(
+    db,
+    *,
+    kinds: tuple[str | None, ...] = (None, 'image', 'video'),
+    page_size: int = ADMIN_RECENT_MEDIA_LIMIT,
+) -> None:
+    if not cache.cache_enabled():
+        return
+    try:
+        scope = cache.db_scope(db)
+        adm_media_ep = cache.get_epochs_for_scope(scope, 'adm_media')[0]
+        for kind in dict.fromkeys(kinds):
+            normalized_kind = kind if kind in ('image', 'video') else None
+            payload = query_admin_media_page(db, page=1, page_size=page_size, kind=normalized_kind)
+            key = cache.admin_key(scope, 'media_recent', adm_media_ep, normalized_kind or 'all', str(page_size))
+            cache.set_json(key, payload, ADMIN_RECENT_MEDIA_TTL_SECONDS)
+    except Exception:
+        pass

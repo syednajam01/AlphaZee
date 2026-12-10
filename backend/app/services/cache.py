@@ -239,6 +239,10 @@ _CATALOG_TABLES = frozenset({
     "product_media",
     "hero_slides",
 })
+_ADMIN_MEDIA_TABLES = frozenset({"media_assets", "product_media", "hero_slides"})
+_ADMIN_COLLECTION_TABLES = frozenset({"collections", "product_collections"})
+_ADMIN_SUPPLIER_TABLES = frozenset({"suppliers", "supplier_variants", "inventory_balances", "vendor_users"})
+_ADMIN_HERO_TABLES = frozenset({"hero_slides", "media_assets", "products", "collections"})
 _STOCK_TABLES = frozenset({
     "variants",
     "supplier_variants",
@@ -279,6 +283,16 @@ def owner_session_key(scope: str, token_h: str) -> str:
 
 def admin_overview_key(scope: str) -> str:
     return f"az:v1:{scope}:admin:overview"
+
+
+def cust_key(scope: str, *parts: str) -> str:
+    suffix = ":".join(str(p) for p in parts if p is not None and str(p) != "")
+    return f"az:v1:{scope}:cust:{suffix}" if suffix else f"az:v1:{scope}:cust"
+
+
+def admin_key(scope: str, *parts: str) -> str:
+    suffix = ":".join(str(p) for p in parts if p is not None and str(p) != "")
+    return f"az:v1:{scope}:admin:{suffix}" if suffix else f"az:v1:{scope}:admin"
 
 
 def get_epochs_for_scope(scope: str, *names: str) -> tuple[str, ...]:
@@ -382,6 +396,22 @@ def _track_epoch_tables_on_flush(session: Session, flush_context: Any) -> None:
                 if media_ids is None:
                     media_ids = session.info.setdefault("_redis_media_evicts", set())
                 media_ids.add(str(obj.id))
+        if table in _ADMIN_MEDIA_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("adm_media")
+        if table in _ADMIN_COLLECTION_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("adm_col")
+        if table in _ADMIN_SUPPLIER_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("adm_sup")
+        if table in _ADMIN_HERO_TABLES:
+            if bumps is None:
+                bumps = session.info.setdefault("_redis_epoch_bumps", set())
+            bumps.add("adm_hero")
         if table in _STOCK_TABLES:
             if bumps is None:
                 bumps = session.info.setdefault("_redis_epoch_bumps", set())

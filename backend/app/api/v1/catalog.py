@@ -256,7 +256,7 @@ def list_collections(request: Request, db: Session = Depends(get_db)):
     return _cached_public_json(
         request=request,
         db=db,
-        key_fn=lambda scope: f"az:v1:{scope}:cols:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
+        key_fn=lambda scope: cache.cust_key(scope, "cols", cache.get_epochs_for_scope(scope, "cat")[0]),
         ttl_seconds=_COLLECTIONS_CACHE_TTL,
         compute_fn=compute,
         dump_fn=lambda m: m.model_dump_json().encode("utf-8"),
@@ -309,7 +309,7 @@ def list_products(
 
     def key_fn(scope: str) -> str:
         cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
-        return f"az:v1:{scope}:prods:{cat_ep}:{stock_ep}:{col_digest}:{page}:{page_size}"
+        return cache.cust_key(scope, "prods", cat_ep, stock_ep, col_digest, str(page), str(page_size))
 
     return _cached_public_json(
         request=request,
@@ -371,7 +371,7 @@ def list_hero_products(request: Request, db: Session = Depends(get_db)):
 
     def key_fn(scope: str) -> str:
         cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
-        return f"az:v1:{scope}:hero_prods:{cat_ep}:{stock_ep}"
+        return cache.cust_key(scope, "hero_prods", cat_ep, stock_ep)
 
     return _cached_public_json(
         request=request,
@@ -424,7 +424,7 @@ def hero_slides_endpoint(request: Request, db: Session = Depends(get_db)):
     return _cached_public_json(
         request=request,
         db=db,
-        key_fn=lambda scope: f"az:v1:{scope}:hero_slides:{cache.get_epochs_for_scope(scope, 'cat')[0]}",
+        key_fn=lambda scope: cache.cust_key(scope, "hero_slides", cache.get_epochs_for_scope(scope, "cat")[0]),
         ttl_seconds=_HERO_CACHE_TTL,
         compute_fn=lambda: list_hero_slides(db),
         dump_fn=lambda m: _HERO_SLIDES_ADAPTER.dump_json(m),
@@ -463,7 +463,7 @@ def get_product(slug: str, request: Request, db: Session = Depends(get_db)):
 
     def key_fn(scope: str) -> str:
         cat_ep, stock_ep = cache.get_epochs_for_scope(scope, "cat", "stock")
-        return f"az:v1:{scope}:prod:{cat_ep}:{stock_ep}:{slug_digest}"
+        return cache.cust_key(scope, "prod", cat_ep, stock_ep, slug_digest)
 
     return _cached_public_json(
         request=request,
