@@ -4,6 +4,7 @@ import { parseCatalogPkr } from '../../utils/money.js';
 import { generateSku } from '../../utils/sku.js';
 import { mountVariantStock } from './VariantStock.js';
 import { openFramingStudio } from './MediaFramingStudio.js';
+import { openMediaPickerModal, openCollectionPickerModal } from './EntityPickerModal.js';
 
 const button = (label, id = '', extra = '') => `<button type="button" class="btn btn-secondary" ${id ? `id="${id}"` : ''} ${extra}>${esc(label)}</button>`;
 const options = (items, selected) => items.map(([value, label]) => `<option value="${esc(value)}" ${String(selected ?? '') === String(value) ? 'selected' : ''}>${esc(label)}</option>`).join('');
@@ -145,8 +146,90 @@ export function mountCatalogSection(section, container, context) {
     assets = data.assets || []; assetTotal = data.total || 0;
     assets.forEach(asset => knownAssets.set(asset.id, asset));
   }
-  function imageChoices() {
-    return [['', 'No image'], ...[...knownAssets.values()].filter(a => a.kind === 'image').map(a => [a.id, a.original_name])];
+  function assetLabel(assetId, fallbackLabel = '') {
+    if (!assetId) return '';
+    const asset = knownAssets.get(assetId);
+    if (!asset) return fallbackLabel || 'Selected media';
+    return asset.original_name || fallbackLabel || 'Selected media';
+  }
+  function mediaPickerControl({
+    id = '',
+    name = '',
+    kind = '',
+    selectedId = '',
+    placeholder = 'Select media…',
+    title = 'Select Media',
+    allowClear = true,
+    datasetAttr = '',
+    fallbackLabel = '',
+  }) {
+    const asset = selectedId ? knownAssets.get(selectedId) : null;
+    const label = selectedId ? assetLabel(selectedId, fallbackLabel) : placeholder;
+    const thumbUrl = asset
+      ? (asset.kind === 'video' ? sanitizeMediaUrl(asset.poster_url || '', '') : sanitizeMediaUrl(asset.url || '', ''))
+      : '';
+    return `
+      <div class="picker-trigger-wrap" data-media-picker-wrap>
+        <input type="hidden" ${id ? `id="${esc(id)}"` : ''} ${name ? `name="${esc(name)}"` : ''} ${datasetAttr} value="${esc(selectedId || '')}">
+        <button type="button" class="picker-trigger-btn" data-media-picker-btn
+          data-picker-kind="${esc(kind || '')}"
+          data-picker-title="${esc(title)}"
+          data-picker-placeholder="${esc(placeholder)}"
+          data-picker-clear="${allowClear ? '1' : '0'}">
+          <span class="picker-trigger-left">
+            ${thumbUrl ? `<img src="${esc(thumbUrl)}" alt="" class="picker-trigger-thumb" loading="lazy" decoding="async">` : ''}
+            <span class="picker-trigger-label">${esc(label)}</span>
+          </span>
+          <svg class="picker-trigger-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+      </div>
+    `;
+  }
+  function syncMediaPickerTrigger(hiddenInput, assetOverride = null) {
+    const wrap = typeof hiddenInput?.closest === 'function'
+      ? hiddenInput.closest('[data-media-picker-wrap]')
+      : hiddenInput?.parentElement;
+    const btn = wrap?.querySelector('[data-media-picker-btn]');
+    if (!btn) return;
+    const id = hiddenInput.value || '';
+    const asset = assetOverride || (id ? knownAssets.get(id) : null);
+    const placeholder = btn.dataset.pickerPlaceholder || 'Select media…';
+    const label = id ? (asset?.original_name || 'Selected media') : placeholder;
+    const thumbUrl = asset
+      ? (asset.kind === 'video' ? sanitizeMediaUrl(asset.poster_url || '', '') : sanitizeMediaUrl(asset.url || '', ''))
+      : '';
+    const left = btn.querySelector('.picker-trigger-left');
+    if (left) {
+      left.innerHTML = `${thumbUrl ? `<img src="${esc(thumbUrl)}" alt="" class="picker-trigger-thumb" loading="lazy" decoding="async">` : ''}<span class="picker-trigger-label">${esc(label)}</span>`;
+    }
+  }
+  function wireMediaPickers(scopeNode) {
+    if (!scopeNode) return;
+    scopeNode.querySelectorAll('[data-media-picker-btn]').forEach(btn => {
+      if (btn.dataset.pickerWired === '1') return;
+      btn.dataset.pickerWired = '1';
+      btn.addEventListener('click', () => {
+        const wrap = typeof btn.closest === 'function'
+          ? btn.closest('[data-media-picker-wrap]')
+          : btn.parentElement;
+        const hiddenInput = wrap?.querySelector('input[type="hidden"]');
+        if (!hiddenInput) return;
+        openMediaPickerModal({
+          title: btn.dataset.pickerTitle || 'Select Media',
+          kind: btn.dataset.pickerKind || null,
+          selectedId: hiddenInput.value || '',
+          allowClear: btn.dataset.pickerClear !== '0',
+          fetchMedia: params => api.fetchOwnerMedia(params),
+          knownAssets,
+          onSelect: asset => {
+            if (asset) knownAssets.set(asset.id, asset);
+            hiddenInput.value = asset ? asset.id : '';
+            syncMediaPickerTrigger(hiddenInput, asset);
+            hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
+          },
+        });
+      });
+    });
   }
 
   async function products() {
@@ -969,18 +1052,17 @@ export function mountCatalogSection(section, container, context) {
             <div class="form-rows-stack">
               <div class="form-row">
                 <label class="section-sublabel">Collections (multi-select)</label>
-                <div class="collections-chips-grid" id="product-collections-checkboxes">
-                  ${collections.map(c => `
-                    <label class="collection-chip ${activeColIds.has(c.id) ? 'is-selected' : ''}">
-                      <input type="checkbox" name="collection_ids" value="${esc(c.id)}" ${activeColIds.has(c.id) ? 'checked' : ''} class="col-checkbox">
-                      <span>${esc(c.name)}${c.is_active ? '' : ' <em class="chip-inactive">(inactive)</em>'}</span>
-                    </label>
-                  `).join('') || '<p class="field-empty-note">No collections created yet.</p>'}
+                <div class="collections-picker-summary" id="product-collections-summary"></div>
+                <div id="product-collections-inputs" hidden>
+                  ${collections.filter(c => activeColIds.has(c.id)).map(c => `<input type="hidden" name="collection_ids" value="${esc(c.id)}">`).join('')}
+                </div>
+                <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-select-collections">Choose Collections</button>
                 </div>
                 <select name="collection_id" style="display: none;">
                   ${options([['', 'Choose later'], ...collections.map(c => [c.id, c.name])], product.collection_id)}
                 </select>
-                <p class="field-help-text">Check all collections where this product should appear.</p>
+                <p class="field-help-text">Choose all collections where this product should appear.</p>
               </div>
 
               <div class="form-row">
@@ -1032,26 +1114,6 @@ export function mountCatalogSection(section, container, context) {
             </div>
           </div>
 
-          <!-- Card 4: Homepage Hero Placement -->
-          <div class="catalog-form-card">
-            <div class="catalog-form-card-header">
-              <h3 class="catalog-form-card-title">Homepage Hero Placement</h3>
-              <p class="catalog-form-card-desc">Showcase this product prominently in the homepage hero carousel.</p>
-            </div>
-            <div class="form-rows-stack">
-              <div class="form-row">
-                <label class="hero-checkbox-label">
-                  <input name="is_hero" type="checkbox" ${product.is_hero ? 'checked' : ''}>
-                  <span>Feature this product in the homepage hero banner</span>
-                </label>
-              </div>
-              <div class="form-row-2col">
-                ${field('hero_order', 'Hero Slide Order (0 = first)', product.hero_order, { type: 'number' })}
-                ${field('hero_benefit', 'Hero Benefit / Headline Tagline', product.hero_benefit, { max: 2000 })}
-              </div>
-            </div>
-          </div>
-
           <!-- Card 5: Colors & Available Sizes -->
           <div class="catalog-form-card">
             <div class="catalog-form-card-header catalog-variants-card-header">
@@ -1080,9 +1142,9 @@ export function mountCatalogSection(section, container, context) {
                 <div class="role-selector-info">
                   <strong class="role-info-title">Card Front Image (Primary)</strong>
                   <p class="role-info-desc">Main image displayed on category pages, search results, and hero.</p>
-                  <label class="role-select-label">Select front image:
-                    <select id="catalog-select-front"></select>
-                  </label>
+                  <div class="role-select-label">Select front image:
+                    ${mediaPickerControl({ id: 'catalog-select-front', kind: 'image', selectedId: links.find(l => l.role === 'primary')?.asset_id || '', placeholder: 'Choose front image…', title: 'Select Card Front Image' })}
+                  </div>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-front" style="display: none;">Frame Card (3:4)</button>
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-clear-front">Clear front image</button>
@@ -1094,9 +1156,9 @@ export function mountCatalogSection(section, container, context) {
                 <div class="role-selector-info">
                   <strong class="role-info-title">Card Hover / Back Image</strong>
                   <p class="role-info-desc">Revealed on desktop cursor hover. Defaults to front image if unset.</p>
-                  <label class="role-select-label">Select hover image:
-                    <select id="catalog-select-hover"></select>
-                  </label>
+                  <div class="role-select-label">Select hover image:
+                    ${mediaPickerControl({ id: 'catalog-select-hover', kind: 'image', selectedId: links.find(l => l.role === 'hover_image')?.asset_id || '', placeholder: 'Choose hover image (optional)…', title: 'Select Card Hover Image' })}
+                  </div>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;">
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-frame-hover" style="display: none;">Frame Card (3:4)</button>
                     <button type="button" class="btn btn-secondary btn-clear-role" id="catalog-clear-hover">Clear hover image</button>
@@ -1115,23 +1177,14 @@ export function mountCatalogSection(section, container, context) {
             <div id="catalog-product-media"></div>
             <div class="media-library-toolbar">
               <div class="media-toolbar-selects">
-                <label class="media-select-label">Library asset
-                  <select id="catalog-attach-asset">${options([['', 'Choose library asset…'], ...assets.map(a => [a.id, `${a.original_name} (${a.kind})`])])}</select>
-                </label>
+                <div class="media-select-label">Library asset
+                  ${mediaPickerControl({ id: 'catalog-attach-asset', kind: '', selectedId: '', placeholder: 'Choose library asset…', title: 'Attach Media Asset' })}
+                </div>
                 <label class="media-select-label">Role
                   <select id="catalog-attach-role">${options([['gallery', 'Gallery'], ['primary', 'Primary image (card front)'], ['hover_image', 'Hover image (card back)'], ['hero_image', 'Hero image'], ['hero_video', 'Hero video'], ['hero_poster', 'Hero poster']])}</select>
                 </label>
                 <button type="button" class="btn btn-secondary btn-icon-only" id="catalog-attach" title="Attach asset to product" aria-label="Attach asset">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                </button>
-              </div>
-              <div class="media-toolbar-pagination">
-                <button type="button" class="btn-pagination" id="catalog-library-prev" ${mediaPage === 1 ? 'disabled' : ''} title="Previous library page" aria-label="Previous library page">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"></polyline></svg>
-                </button>
-                <span class="catalog-page-indicator"><span>Page </span><strong>${mediaPage}</strong></span>
-                <button type="button" class="btn-pagination" id="catalog-library-next" ${mediaPage * 100 >= assetTotal ? 'disabled' : ''} title="Next library page" aria-label="Next library page">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"></polyline></svg>
                 </button>
               </div>
             </div>
@@ -1143,9 +1196,40 @@ export function mountCatalogSection(section, container, context) {
         </fieldset>
       </form>
     `);
-    requirements(product); renderLinks(); wireRoleSelectors(); updateRoleSelectors();
+    requirements(product); renderLinks(); wireRoleSelectors(); updateRoleSelectors(); wireMediaPickers(container);
     if (!archived) mountUploadBox(() => loadAssets().then(updateAssetChoices));
     const form = query('#catalog-product-form'); wireDirty(form);
+    const renderSelectedCollections = () => {
+      const summaryEl = query('#product-collections-summary');
+      const inputsEl = query('#product-collections-inputs');
+      if (!summaryEl || !inputsEl) return;
+      const selectedList = collections.filter(c => activeColIds.has(c.id));
+      inputsEl.innerHTML = selectedList.map(c => `<input type="hidden" name="collection_ids" value="${esc(c.id)}">`).join('');
+      summaryEl.innerHTML = selectedList.length
+        ? selectedList.map(c => `<span class="collections-picker-pill">${esc(c.name)}${c.is_active ? '' : ' <em class="chip-inactive">(inactive)</em>'}<button type="button" class="collections-picker-pill-remove" data-remove-collection="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">×</button></span>`).join('')
+        : '<span class="field-empty-note">No collections selected.</span>';
+      summaryEl.querySelectorAll('[data-remove-collection]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeColIds.delete(btn.dataset.removeCollection);
+          renderSelectedCollections();
+          markDirty();
+        });
+      });
+    };
+    renderSelectedCollections();
+    bind('#btn-select-collections', () => {
+      openCollectionPickerModal({
+        title: 'Select Collections',
+        collections,
+        selectedIds: [...activeColIds],
+        onConfirm: nextIds => {
+          activeColIds.clear();
+          nextIds.forEach(id => activeColIds.add(id));
+          renderSelectedCollections();
+          markDirty();
+        },
+      });
+    });
     const sourceAlphazee = query('#source-alphazee');
     const sourceVendor = query('#source-vendor');
     const vendorWrapper = query('#vendor-selection-wrapper');
@@ -1164,12 +1248,6 @@ export function mountCatalogSection(section, container, context) {
     };
     sourceAlphazee?.addEventListener('change', updateVendorVisibility);
     sourceVendor?.addEventListener('change', updateVendorVisibility);
-    form.querySelectorAll('.col-checkbox').forEach(cb => {
-      cb.addEventListener('change', () => {
-        cb.closest('.collection-chip')?.classList.toggle('is-selected', cb.checked);
-        markDirty();
-      });
-    });
     bind('#catalog-back-products', () => { if (context.canLeave()) action(products); });
     bind('#catalog-reload-product', () => { if (context.canLeave()) action(() => api.fetchOwnerProduct(product.id), p => editProduct(p)); });
 
@@ -1204,7 +1282,9 @@ export function mountCatalogSection(section, container, context) {
       }));
     }
     bind('#catalog-attach', () => {
-      const asset = assets.find(a => a.id === query('#catalog-attach-asset').value), role = query('#catalog-attach-role').value;
+      const assetId = query('#catalog-attach-asset')?.value;
+      const asset = knownAssets.get(assetId) || assets.find(a => a.id === assetId);
+      const role = query('#catalog-attach-role').value;
       if (!asset) { status('Choose a library asset first.', true); return; }
       if ((role === 'hero_video') !== (asset.kind === 'video') && role !== 'gallery') { status('This role requires a different media type.', true); return; }
       syncLinks();
@@ -1212,9 +1292,6 @@ export function mountCatalogSection(section, container, context) {
       if (!links.some(l => l.asset_id === asset.id && l.role === role && !l.variant_id)) links.push({ asset, asset_id: asset.id, role, variant_id: null, alt_text: '', display_order: links.length });
       renderLinks(); updateRoleSelectors(); markDirty();
     });
-    async function changeLibraryPage(delta) { mediaPage += delta; await loadAssets(); updateAssetChoices(); }
-    bind('#catalog-library-prev', () => action(() => changeLibraryPage(-1)));
-    bind('#catalog-library-next', () => action(() => changeLibraryPage(1)));
     form.addEventListener('submit', event => {
       event.preventDefault();
       action(async () => {
@@ -1231,13 +1308,13 @@ export function mountCatalogSection(section, container, context) {
           }
         }
 
-        const selectedColIds = [...form.querySelectorAll('input[name="collection_ids"]:checked')].map(cb => cb.value);
-        const fields = Object.fromEntries(['title', 'slug', 'badge', 'description', 'short_description', 'material', 'care', 'sizing', 'hero_benefit'].map(name => [name, value(form, name).trim() || null]));
+        const selectedColIds = [...form.querySelectorAll('input[name="collection_ids"]')].map(cb => cb.value);
+        const fields = Object.fromEntries(['title', 'slug', 'badge', 'description', 'short_description', 'material', 'care', 'sizing'].map(name => [name, value(form, name).trim() || null]));
         fields.collection_ids = selectedColIds;
         fields.collection_id = selectedColIds[0] || null;
-        fields.is_hero = form.querySelector('[name="is_hero"]').checked;
-        const order = value(form, 'hero_order'); fields.hero_order = order === '' ? null : Number(order);
-        if (fields.hero_order !== null && (!Number.isSafeInteger(fields.hero_order) || fields.hero_order < 0)) throw new Error('Hero order must be a nonnegative whole number.');
+        fields.is_hero = Boolean(product.is_hero);
+        fields.hero_order = product.hero_order ?? null;
+        fields.hero_benefit = product.hero_benefit ?? null;
         fields.variants = [...query('#catalog-variants').querySelectorAll('.catalog-variant')].map(collectVariant);
         const sourceVal = form.querySelector('input[name="stock_management_source"]:checked')?.value || 'alphazee_managed';
         fields.stock_management_source = sourceVal;
@@ -1310,14 +1387,14 @@ export function mountCatalogSection(section, container, context) {
     const hoverLink = links.find(l => l.role === 'hover_image');
     const hoverAsset = hoverLink?.asset || (hoverLink?.asset_id ? knownAssets.get(hoverLink.asset_id) : null);
 
-    const availableImages = new Map();
-    assets.filter(a => a.kind === 'image').forEach(a => availableImages.set(a.id, a));
-    links.filter(l => l.asset?.kind === 'image').forEach(l => availableImages.set(l.asset.id, l.asset));
-
-    const imgOpts = [...availableImages.values()].map(a => [a.id, a.original_name || 'Image']);
-
-    if (frontSelect) frontSelect.innerHTML = options([['', 'Choose front image'], ...imgOpts], frontAsset?.id);
-    if (hoverSelect) hoverSelect.innerHTML = options([['', 'Choose hover image (optional)'], ...imgOpts], hoverAsset?.id);
+    if (frontSelect) {
+      frontSelect.value = frontAsset?.id || '';
+      syncMediaPickerTrigger(frontSelect, frontAsset);
+    }
+    if (hoverSelect) {
+      hoverSelect.value = hoverAsset?.id || '';
+      syncMediaPickerTrigger(hoverSelect, hoverAsset);
+    }
 
     if (frontNode) {
       const fx = frontLink?.focal_x ?? 50;
@@ -1474,10 +1551,7 @@ export function mountCatalogSection(section, container, context) {
   function updateAssetChoices() {
     if (!current()) return;
     const picker = query('#catalog-attach-asset');
-    if (picker) picker.innerHTML = options([['', 'Choose an asset'], ...assets.map(a => [a.id, `${a.original_name} (${a.kind})`])]);
-    const prev = query('#catalog-library-prev'), next = query('#catalog-library-next');
-    if (prev) prev.disabled = mediaPage === 1;
-    if (next) next.disabled = mediaPage * 100 >= assetTotal;
+    if (picker) syncMediaPickerTrigger(picker);
     updateRoleSelectors();
   }
   function syncLinks() {
@@ -1506,14 +1580,14 @@ export function mountCatalogSection(section, container, context) {
       </div>
       ${link.asset.kind === 'video' ? `
         <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #344b3c;">
-          <label>Video poster image (required for publish)
-            <select name="video_poster_id" data-video-asset="${link.asset.id}">
-              ${options([['', 'Choose poster image'], ...imageChoices()], link.asset.poster_id)}
-            </select>
-          </label>
+          <div style="margin-bottom: 6px;">
+            <span style="display: block; font-size: 0.75rem; margin-bottom: 4px;">Video poster image (required for publish)</span>
+            ${mediaPickerControl({ name: 'video_poster_id', kind: 'image', selectedId: link.asset.poster_id || '', placeholder: 'Choose poster image…', title: 'Select Video Poster Image', datasetAttr: `data-video-asset="${esc(link.asset.id)}"` })}
+          </div>
           ${button('Save poster', '', `data-save-video-poster="${link.asset.id}" style="margin-top: 4px; padding: 4px 8px; font-size: 0.75rem;"`)}
         </div>
       ` : ''}</div></article>`).join('') : '<p>No attached media. Upload or choose from the library.</p>';
+    wireMediaPickers(node);
 
     node.querySelectorAll('[data-save-video-poster]').forEach(btn => btn.addEventListener('click', () => {
       const vidId = btn.dataset.saveVideoPoster;
@@ -1953,11 +2027,8 @@ export function mountCatalogSection(section, container, context) {
 
         <div class="collection-images-grid">
           <div class="collection-image-field-wrap">
-            <label class="catalog-field-label">Primary Image (Card Front)
-              <select name="image_media_id" class="catalog-select-input" id="col-primary-media-select">
-                ${options(imageChoices().concat(collection.image_media_id && !assets.some(a => a.id === collection.image_media_id) ? [[collection.image_media_id, 'Current saved primary image']] : []), collection.image_media_id)}
-              </select>
-            </label>
+            <span class="catalog-field-label">Primary Image (Card Front)</span>
+            ${mediaPickerControl({ id: 'col-primary-media-select', name: 'image_media_id', kind: 'image', selectedId: collection.image_media_id || '', placeholder: 'Select primary image…', title: 'Select Collection Primary Image', fallbackLabel: collection.image_media_id ? 'Current saved primary image' : '' })}
             <div class="collection-image-preview-box" id="col-primary-preview">
               ${collection.image_url ? `<img src="${esc(collection.image_url)}" class="collection-preview-thumb" style="object-position: ${colFocalX}% ${colFocalY}%; transform: scale(${colZoom});">` : '<span class="collection-preview-empty">No primary image</span>'}
             </div>
@@ -1966,11 +2037,8 @@ export function mountCatalogSection(section, container, context) {
             </button>
           </div>
           <div class="collection-image-field-wrap">
-            <label class="catalog-field-label">Hover Image (Card Back)
-              <select name="hover_image_media_id" class="catalog-select-input" id="col-hover-media-select">
-                ${options(imageChoices().concat(collection.hover_image_media_id && !assets.some(a => a.id === collection.hover_image_media_id) ? [[collection.hover_image_media_id, 'Current saved hover image']] : []), collection.hover_image_media_id)}
-              </select>
-            </label>
+            <span class="catalog-field-label">Hover Image (Card Back)</span>
+            ${mediaPickerControl({ id: 'col-hover-media-select', name: 'hover_image_media_id', kind: 'image', selectedId: collection.hover_image_media_id || '', placeholder: 'Select hover image (optional)…', title: 'Select Collection Hover Image', fallbackLabel: collection.hover_image_media_id ? 'Current saved hover image' : '' })}
             <div class="collection-image-preview-box" id="col-hover-preview">
               ${collection.hover_image_url ? `<img src="${esc(collection.hover_image_url)}" class="collection-preview-thumb" style="object-position: ${colHoverFocalX}% ${colHoverFocalY}%; transform: scale(${colHoverZoom});">` : '<span class="collection-preview-empty">No hover image</span>'}
             </div>
@@ -2040,6 +2108,7 @@ export function mountCatalogSection(section, container, context) {
 
     const form = query('#catalog-collection-form');
     wireDirty(form);
+    wireMediaPickers(form);
     form.querySelector('[name="name"]')?.focus();
 
     bind('#catalog-close-collection', () => {
@@ -2565,12 +2634,10 @@ export function mountCatalogSection(section, container, context) {
 
           ${isEditingPoster ? `
             <div class="media-poster-row">
-              <label class="media-poster-label">
+              <div class="media-poster-label" style="min-width: 240px;">
                 <span>Poster image:</span>
-                <select name="poster_id" class="media-filter-select" style="min-width: 220px;">
-                  ${options(imageChoices(), posterDrafts.has(asset.id) ? posterDrafts.get(asset.id) : asset.poster_id)}
-                </select>
-              </label>
+                ${mediaPickerControl({ name: 'poster_id', kind: 'image', selectedId: (posterDrafts.has(asset.id) ? posterDrafts.get(asset.id) : asset.poster_id) || '', placeholder: 'Select poster image…', title: 'Select Video Poster Image' })}
+              </div>
               <div style="display: flex; gap: 8px;">
                 <button type="button" class="btn btn-primary btn-sm" data-save-poster="${asset.id}">Save</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-cancel-poster>Cancel</button>
@@ -2608,6 +2675,7 @@ export function mountCatalogSection(section, container, context) {
         </div>
       </div>
     `;
+    wireMediaPickers(node);
 
     // Wire pagination
     bind('#catalog-media-prev', () => {
@@ -3025,9 +3093,7 @@ export function mountCatalogSection(section, container, context) {
                   <label style="display: block; font-size: 0.8125rem; font-weight: 500; color: var(--admin-text-secondary); margin-bottom: 6px;">
                     16:9 MP4 Video Asset (Continuously runs edge-to-edge, then advances)
                   </label>
-                  <select name="video_asset_id" id="col-hero-video-select" class="admin-input" style="width: 100%;">
-                    ${options([['', 'Select a video asset…'], ...videoAssets.map(a => [a.id, `${a.original_name} (${(a.byte_size / 1024 / 1024).toFixed(1)} MiB)`])], slide?.video_asset_id)}
-                  </select>
+                  ${mediaPickerControl({ id: 'col-hero-video-select', name: 'video_asset_id', kind: 'video', selectedId: slide?.video_asset_id || '', placeholder: 'Select a video asset…', title: 'Select Hero Video Asset', allowClear: false })}
                   <div id="col-hero-video-preview" style="margin-top: 10px; border-radius: 8px; overflow: hidden; background: #000; max-height: 220px; display: flex; align-items: center; justify-content: center;">
                     ${(() => {
                       const curVid = slide?.video_asset_id ? knownAssets.get(slide.video_asset_id) : null;
@@ -3054,9 +3120,7 @@ export function mountCatalogSection(section, container, context) {
                   <label style="display: block; font-size: 0.8125rem; font-weight: 500; color: var(--admin-text-secondary); margin-bottom: 6px;">
                     16:9 Image Asset (Displays edge-to-edge for 5 seconds, then advances)
                   </label>
-                  <select name="image_asset_id" id="col-hero-image-select" class="admin-input" style="width: 100%;">
-                    ${options([['', 'Select an image asset…'], ...imageAssets.map(a => [a.id, a.original_name])], slide?.image_asset_id)}
-                  </select>
+                  ${mediaPickerControl({ id: 'col-hero-image-select', name: 'image_asset_id', kind: 'image', selectedId: slide?.image_asset_id || '', placeholder: 'Select an image asset…', title: 'Select Hero Image Asset', allowClear: false })}
                   <div id="col-hero-image-preview" style="margin-top: 10px; border-radius: 8px; overflow: hidden; background: #000; max-height: 220px; display: flex; align-items: center; justify-content: center;">
                     ${(() => {
                       const curImg = slide?.image_asset_id ? knownAssets.get(slide.image_asset_id) : null;
@@ -3190,6 +3254,7 @@ export function mountCatalogSection(section, container, context) {
         });
 
         const form = query('#catalog-hero-form');
+        wireMediaPickers(form);
         form.addEventListener('submit', event => {
           event.preventDefault();
           action(async () => {

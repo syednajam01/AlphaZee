@@ -71,7 +71,7 @@ test('atomic save rejection retains input and uses the unchanged product version
   await view.ready;
   container.querySelector('[data-edit-product]').click(); await flush();
   const form = container.querySelector('#catalog-product-form'); fill(form, 'title', 'SAMPLE preserved input');
-  for (const name of ['slug', 'collection_id', 'badge', 'description', 'short_description', 'material', 'care', 'sizing', 'hero_benefit', 'hero_order']) fill(form, name, '');
+  for (const name of ['slug', 'collection_id', 'badge', 'description', 'short_description', 'material', 'care', 'sizing']) fill(form, name, '');
   form.dispatchEvent({ type: 'input' });
   form.dispatchEvent({ type: 'submit', preventDefault() {} });
   form.dispatchEvent({ type: 'submit', preventDefault() {} }); await flush();
