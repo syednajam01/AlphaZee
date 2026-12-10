@@ -235,7 +235,7 @@ def main():
         if compose.returncode:
             return compose.returncode
         args = ['docker', 'run', '--rm']
-        for key in ('POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'DATABASE_URL', 'SITE_DOMAIN', 'ADMIN_DOMAIN',
+        for key in ('POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'DATABASE_URL', 'SITE_DOMAIN', 'ADMIN_DOMAIN', 'VENDOR_DOMAIN',
                     'APP_ENV', 'DEBUG', 'TEST_CHECKOUT_ENABLED', 'ALLOWED_ORIGINS', 'PRODUCTION_CHECKOUT_ENABLED',
                     'MIGRATION_DATABASE_URL', 'RUNTIME_DATABASE_URL'):
             args += ['-e', key]

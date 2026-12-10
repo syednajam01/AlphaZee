@@ -680,6 +680,11 @@ class Deployer:
             template = template.replace('{$ADMIN_DOMAIN:http://admin.alphazee.invalid}', admin_domain)
             template = template.replace('{$ADMIN_DOMAIN:admin.alphazee.invalid}', admin_domain)
             template = template.replace('{$ADMIN_DOMAIN:}', admin_domain)
+        vendor_domain = self.read_env_value(target.get('env_file') or self.environment, 'VENDOR_DOMAIN').lower()
+        if vendor_domain:
+            template = template.replace('{$VENDOR_DOMAIN:http://vendor.alphazee.invalid}', vendor_domain)
+            template = template.replace('{$VENDOR_DOMAIN:vendor.alphazee.invalid}', vendor_domain)
+            template = template.replace('{$VENDOR_DOMAIN:}', vendor_domain)
         self.load_edge(edge, template)
 
     @staticmethod

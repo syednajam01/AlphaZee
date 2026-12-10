@@ -257,7 +257,7 @@ class ReleaseTransaction(unittest.TestCase):
         tpl_path = self.root / 'Caddyfile'
         tpl_path.write_text(template, encoding='utf-8')
         env_path = self.root / '.env.snapshot'
-        env_path.write_text('SITE_DOMAIN=alphazee.tech\nADMIN_DOMAIN=admin.alphazee.tech\n', encoding='utf-8')
+        env_path.write_text('SITE_DOMAIN=alphazee.tech\nADMIN_DOMAIN=admin.alphazee.tech\nVENDOR_DOMAIN=vendor.alphazee.tech\n', encoding='utf-8')
         target = {'slot': 'green', 'sha': 'a' * 40, 'edge_template': str(tpl_path), 'env_file': str(env_path)}
         fallback = {'slot': 'blue', 'sha': 'b' * 40, 'edge_template': str(tpl_path)}
         loaded = {}
@@ -265,8 +265,10 @@ class ReleaseTransaction(unittest.TestCase):
         deploy.Deployer.set_edge_route(self.deployer, 'edge-1', target, fallback)
         self.assertIn('admin.alphazee.tech {', loaded['content'])
         self.assertIn('https://admin.alphazee.tech/', loaded['content'])
+        self.assertIn('vendor.alphazee.tech {', loaded['content'])
+        self.assertIn('https://vendor.alphazee.tech/', loaded['content'])
         self.assertNotIn('{$ADMIN_DOMAIN:http://admin.alphazee.invalid}', loaded['content'])
-        self.assertNotIn('{$ADMIN_DOMAIN:}', loaded['content'])
+        self.assertNotIn('{$VENDOR_DOMAIN:http://vendor.alphazee.invalid}', loaded['content'])
 
 
 class Validation(unittest.TestCase):

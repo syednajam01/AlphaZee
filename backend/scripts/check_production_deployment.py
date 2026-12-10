@@ -64,10 +64,22 @@ def main() -> None:
                 admin_domain.endswith('.example.com') or admin_domain == 'example.com' or
                 admin_parsed.hostname in {'localhost', '127.0.0.1'}):
             raise SystemExit('Set ADMIN_DOMAIN to a distinct public DNS name or leave it empty.')
-        expected_origins = f'https://{domain},https://{admin_domain}'
+        expected_origins = f'{expected_origins},https://{admin_domain}'
+
+    vendor_domain = os.environ.get('VENDOR_DOMAIN', '').strip().lower()
+    if vendor_domain:
+        vendor_parsed = urlsplit(f'https://{vendor_domain}')
+        if (vendor_parsed.netloc != vendor_domain or not vendor_parsed.hostname or
+                vendor_parsed.username or vendor_parsed.password or
+                vendor_parsed.path or vendor_parsed.query or vendor_parsed.fragment or
+                vendor_domain in {domain, admin_domain} or
+                vendor_domain.endswith('.example.com') or vendor_domain == 'example.com' or
+                vendor_parsed.hostname in {'localhost', '127.0.0.1'}):
+            raise SystemExit('Set VENDOR_DOMAIN to a distinct public DNS name or leave it empty.')
+        expected_origins = f'{expected_origins},https://{vendor_domain}'
 
     if os.environ.get('ALLOWED_ORIGINS') != expected_origins:
-        raise SystemExit('ALLOWED_ORIGINS must match the exact HTTPS site (and optional admin) origins.')
+        raise SystemExit('ALLOWED_ORIGINS must match the exact HTTPS site (and optional admin/vendor) origins.')
 
     try:
         database = make_url(os.environ['DATABASE_URL'])

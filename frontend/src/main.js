@@ -3,6 +3,7 @@ import { initApp as initStorefrontApp } from './app.js';
 import { startStorefront } from './utils/startup.js';
 import { initStorefrontTheme } from './utils/theme.js';
 import { isAdminSubdomain } from './utils/adminRouting.js';
+import { isVendorSubdomain } from './utils/vendorRouting.js';
 
 initStorefrontTheme();
 
@@ -34,7 +35,7 @@ startStorefront(() => {
   if (isAdminSubdomain() || path === '/admin' || path.startsWith('/admin/')) {
     return import('./components/AdminDashboard.js').then(module => ({ initApp: module.initAdminDashboard }));
   }
-  if (path === '/vendor' || path.startsWith('/vendor/')) {
+  if (isVendorSubdomain() || path === '/vendor' || path.startsWith('/vendor/')) {
     return import('./components/VendorPortal.js').then(module => ({ initApp: module.initVendorPortal }));
   }
   return Promise.resolve({ initApp: initStorefrontApp });

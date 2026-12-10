@@ -22,10 +22,27 @@ import {
 import { sanitizeMediaUrl } from '../utils/dom.js';
 import { VendorCountDrafts, parseVendorCount, MAX_VENDOR_COUNT } from '../utils/vendorMatrix.js';
 import { createVendorStockMatrix } from './VendorStockMatrix.js';
+import { normalizeVendorSubdomainPath, vendorStorefrontUrl } from '../utils/vendorRouting.js';
+import { getStorefrontTheme, toggleStorefrontTheme, subscribeStorefrontTheme } from '../utils/theme.js';
+
+function themeToggleMarkup() {
+  const isDark = getStorefrontTheme() === 'dark';
+  const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+  return `<button type="button" class="vp-btn vp-btn-outline vp-btn-icon" id="vp-theme-toggle" aria-label="${label}" title="${label}" data-tooltip="${label}">
+    ${isDark
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'}
+  </button>`;
+}
 
 export function initVendorPortal() {
   const root = document.getElementById('app');
   if (!root) return;
+
+  const normalizedPath = normalizeVendorSubdomainPath(window.location.pathname, window.location.search || '');
+  if (normalizedPath && window.history?.replaceState) {
+    window.history.replaceState(window.history.state, '', normalizedPath);
+  }
 
   document.title = 'AlphaZee — Vendor Stock workspace';
 
@@ -186,9 +203,13 @@ export function initVendorPortal() {
   function renderLoginForm() {
     const card = document.createElement('div');
     card.className = 'vp-login-card';
+    const storeUrl = escapeHtml(vendorStorefrontUrl());
     card.innerHTML = `
       <div class="vp-login-brand">
-        <a class="vp-brand" href="/" aria-label="AlphaZee home"><img src="/logo/Bold%20AlphaZee%20geometric%20wordmark-2.png" alt="AlphaZee" width="160" height="48" /><span>Partner stock</span></a>
+        <div class="vp-login-brand-row">
+          <a class="vp-brand" href="${storeUrl}" aria-label="AlphaZee home"><img class="vp-brand-logo" src="/logo/Bold%20AlphaZee%20geometric%20wordmark-2.png" alt="AlphaZee" width="160" height="48" /><span>Partner stock</span></a>
+          ${themeToggleMarkup()}
+        </div>
         <h1 class="vp-title">Vendor Stock workspace</h1>
         <p class="vp-subtitle">Keep your shop’s stock up to date</p>
         <div class="vp-scope-badge">
@@ -208,7 +229,7 @@ export function initVendorPortal() {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
             Username
           </label>
-          <input type="text" id="vp-username" name="username" class="vp-input" placeholder="e.g. karachi_stock_1" required autocomplete="username" />
+          <input type="text" id="vp-username" name="username" class="vp-input" placeholder="e.g. karachi_stock_1" required autocomplete="username" autocapitalize="none" autocorrect="off" enterkeyhint="next" />
         </div>
         <div class="vp-form-group">
           <label for="vp-password" class="vp-form-label">
@@ -216,7 +237,7 @@ export function initVendorPortal() {
             Password
           </label>
           <div class="vp-password-wrapper">
-            <input type="password" id="vp-password" name="password" class="vp-input" placeholder="••••••••••••" required autocomplete="current-password" />
+            <input type="password" id="vp-password" name="password" class="vp-input" placeholder="••••••••••••" required autocomplete="current-password" enterkeyhint="go" />
             <button type="button" id="btn-toggle-vp-pw" class="vp-pw-toggle" aria-label="Toggle password visibility">
               <svg class="eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               <svg class="eye-closed" style="display:none;" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
@@ -238,12 +259,16 @@ export function initVendorPortal() {
       </div>
 
       <div class="vp-login-footer">
-        <a href="/" class="vp-back-store-link">
+        <a href="${storeUrl}" class="vp-back-store-link">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
           Back to the shop
         </a>
       </div>
     `;
+
+    card.querySelector('#vp-theme-toggle')?.addEventListener('click', () => {
+      toggleStorefrontTheme();
+    });
 
     const togglePwBtn = card.querySelector('#btn-toggle-vp-pw');
     togglePwBtn?.addEventListener('click', () => {
@@ -302,15 +327,25 @@ export function initVendorPortal() {
       </div>
       <div class="vp-header-right">
         ${!isPending ? `
-        <button type="button" class="vp-btn vp-btn-outline vp-btn-sm" id="vp-refresh-btn" ${saving ? 'disabled' : ''}>Refresh stock</button>
-        <button type="button" class="vp-btn vp-btn-outline vp-btn-sm" id="vp-history-btn" ${saving ? 'disabled' : ''}>
-          Update history
+        <button type="button" class="vp-btn vp-btn-outline vp-btn-sm" id="vp-refresh-btn" ${saving ? 'disabled' : ''} title="Refresh stock" data-tooltip="Refresh stock">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          <span class="vp-btn-text">Refresh</span>
+        </button>
+        <button type="button" class="vp-btn vp-btn-outline vp-btn-sm" id="vp-history-btn" ${saving ? 'disabled' : ''} title="Update history" data-tooltip="Update history">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+          <span class="vp-btn-text">History</span>
         </button>` : ''}
-        <button type="button" class="vp-btn vp-btn-subtle vp-btn-sm" id="vp-logout-btn" title="Sign out ${escapeHtml(session.username)}">
-          Sign out (${escapeHtml(session.username)})
+        ${themeToggleMarkup()}
+        <button type="button" class="vp-btn vp-btn-subtle vp-btn-sm" id="vp-logout-btn" title="Sign out (${escapeHtml(session.username)})" data-tooltip="Sign out (${escapeHtml(session.username)})" aria-label="Sign out (${escapeHtml(session.username)})">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <span class="vp-btn-text">Sign out (${escapeHtml(session.username)})</span>
         </button>
       </div>
     `;
+
+    header.querySelector('#vp-theme-toggle')?.addEventListener('click', () => {
+      toggleStorefrontTheme();
+    });
 
     header.querySelector('#vp-history-btn')?.addEventListener('click', openHistoryModal);
     header.querySelector('#vp-refresh-btn')?.addEventListener('click', () => { notice = ''; loadStock(); });
@@ -977,6 +1012,9 @@ export function initVendorPortal() {
     }
   }
 
+  const unsubscribeTheme = subscribeStorefrontTheme(() => {
+    if (!destroyed && !activeModal) render();
+  });
   checkAuthAndLoad();
   const refreshVisible = () => { if (session && !saving && !isLoading && !refreshing && !activeModal && document.visibilityState !== 'hidden') loadStock({ quiet: true }); };
   const storageRefresh = event => { if (event.key === 'alphazee_catalog_changed') refreshVisible(); };
@@ -985,5 +1023,5 @@ export function initVendorPortal() {
   window.addEventListener('pageshow', refreshVisible);
   window.addEventListener('storage', storageRefresh);
   document.addEventListener('visibilitychange', refreshVisible);
-  return { destroy() { destroyed = true; batchGeneration++; stockRequest++; drafts.clear(); stockItems = []; session = null; window.clearInterval(poll); clearTimeout(debounceTimer); unsubscribeSession(); document.removeEventListener('keydown', modalKeys); window.removeEventListener('focus', refreshVisible); window.removeEventListener('pageshow', refreshVisible); window.removeEventListener('storage', storageRefresh); document.removeEventListener('visibilitychange', refreshVisible); document.body.style.overflow = previousOverflow; root.textContent = ''; } };
+  return { destroy() { destroyed = true; batchGeneration++; stockRequest++; drafts.clear(); stockItems = []; session = null; window.clearInterval(poll); clearTimeout(debounceTimer); unsubscribeSession(); unsubscribeTheme(); document.removeEventListener('keydown', modalKeys); window.removeEventListener('focus', refreshVisible); window.removeEventListener('pageshow', refreshVisible); window.removeEventListener('storage', storageRefresh); document.removeEventListener('visibilitychange', refreshVisible); document.body.style.overflow = previousOverflow; root.textContent = ''; } };
 }

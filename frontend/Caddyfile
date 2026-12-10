@@ -65,9 +65,24 @@
 		path /admin/*
 		expression `"{$ADMIN_DOMAIN:}" != "" && "{$ADMIN_DOMAIN:}" != "http://admin.alphazee.invalid"`
 	}
-	handle @admin_redirect_subpath {
+	route @admin_redirect_subpath {
 		uri strip_prefix /admin
 		redir https://{$ADMIN_DOMAIN:admin.alphazee.invalid}{uri} 308
+	}
+
+	@vendor_redirect_root {
+		path /vendor /vendor/
+		expression `"{$VENDOR_DOMAIN:}" != "" && "{$VENDOR_DOMAIN:}" != "http://vendor.alphazee.invalid"`
+	}
+	redir @vendor_redirect_root https://{$VENDOR_DOMAIN:vendor.alphazee.invalid}/ 308
+
+	@vendor_redirect_subpath {
+		path /vendor/*
+		expression `"{$VENDOR_DOMAIN:}" != "" && "{$VENDOR_DOMAIN:}" != "http://vendor.alphazee.invalid"`
+	}
+	route @vendor_redirect_subpath {
+		uri strip_prefix /vendor
+		redir https://{$VENDOR_DOMAIN:vendor.alphazee.invalid}{uri} 308
 	}
 
 	handle /sitemap.xml {
@@ -94,6 +109,32 @@
 }
 
 {$ADMIN_DOMAIN:http://admin.alphazee.invalid} {
+	import alphazee_common
+
+	header X-Robots-Tag "noindex, nofollow"
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "User-agent: *\nDisallow: /\n" 200
+	}
+
+	handle /sitemap.xml {
+		respond 404
+	}
+
+	handle {
+		root * {$ALPHAZEE_WEB_ROOT:/srv}
+		@spa_shell {
+			not path /assets/* /images/* /favicon.svg /release.json /robots.txt
+		}
+		header @spa_shell Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+
+{$VENDOR_DOMAIN:http://vendor.alphazee.invalid} {
 	import alphazee_common
 
 	header X-Robots-Tag "noindex, nofollow"
