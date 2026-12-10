@@ -5,8 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
-# Refresh Debian security patches: 2026-12-10
-RUN apt-get update \
+ARG OS_PATCH_EPOCH=2026-12-10
+RUN : "${OS_PATCH_EPOCH}" \
+    && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
