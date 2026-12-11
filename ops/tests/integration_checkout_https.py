@@ -30,6 +30,7 @@ with SessionLocal() as db:
     rules = get_or_create_store_settings(db)
     rules.shipping_rules_configured = True
     rules.shipping_coverage_area = 'All Pakistan'
+    rules.karachi_shipping_fee_minor = 25000
     rules.standard_shipping_fee_minor = 25000
     collection = Collection(id='sample', slug='sample', name='SAMPLE', is_active=True)
     supplier = Supplier(name='SAMPLE', slug='sample', status='active')

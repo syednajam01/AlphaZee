@@ -79,28 +79,32 @@ export function createCheckoutView(onClose) {
 
                 <div class="form-row-3">
                   <div class="form-group" style="margin-bottom: 0;">
-                    <label for="input-shipping-city-select" class="form-label">City <span class="required-star">*</span></label>
-                    <select id="input-shipping-city-select" class="form-input" aria-label="Select delivery city">
-                      <option value="">Select City...</option>
-                      <option value="Karachi">Karachi</option>
-                      <option value="Lahore">Lahore</option>
-                      <option value="Islamabad">Islamabad</option>
-                      <option value="Rawalpindi">Rawalpindi</option>
-                      <option value="Faisalabad">Faisalabad</option>
-                      <option value="Multan">Multan</option>
-                      <option value="Gujranwala">Gujranwala</option>
-                      <option value="Sialkot">Sialkot</option>
-                      <option value="Hyderabad">Hyderabad</option>
-                      <option value="Sukkur">Sukkur</option>
-                      <option value="Peshawar">Peshawar</option>
-                      <option value="Abbottabad">Abbottabad</option>
-                      <option value="Quetta">Quetta</option>
-                      <option value="Bahawalpur">Bahawalpur</option>
-                      <option value="Sargodha">Sargodha</option>
-                      <option value="Muzaffarabad">Muzaffarabad</option>
-                      <option value="__other__">Other City (Enter manually)</option>
-                    </select>
-                    <input type="text" id="input-shipping-city" name="address-level2" autocomplete="address-level2" required placeholder="Enter your city" class="form-input" style="display: none; margin-top: 8px;" />
+                    <label for="input-shipping-city" class="form-label">City <span class="required-star">*</span></label>
+                    <input type="text" id="input-shipping-city" name="address-level2" autocomplete="address-level2" list="shipping-city-options" required placeholder="Karachi" class="form-input" />
+                    <datalist id="shipping-city-options">
+                      <option value="Karachi"></option>
+                      <option value="Lahore"></option>
+                      <option value="Islamabad"></option>
+                      <option value="Rawalpindi"></option>
+                      <option value="Faisalabad"></option>
+                      <option value="Multan"></option>
+                      <option value="Gujranwala"></option>
+                      <option value="Sialkot"></option>
+                      <option value="Hyderabad"></option>
+                      <option value="Sukkur"></option>
+                      <option value="Peshawar"></option>
+                      <option value="Abbottabad"></option>
+                      <option value="Quetta"></option>
+                      <option value="Bahawalpur"></option>
+                      <option value="Sargodha"></option>
+                      <option value="Muzaffarabad"></option>
+                    </datalist>
+                    <div id="checkout-city-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+                      <button type="button" class="checkout-city-chip" data-city="Karachi" style="font-size:0.7rem;padding:2px 8px;border-radius:999px;border:1px solid var(--color-border,#d1d5db);background:transparent;cursor:pointer;">Karachi</button>
+                      <button type="button" class="checkout-city-chip" data-city="Lahore" style="font-size:0.7rem;padding:2px 8px;border-radius:999px;border:1px solid var(--color-border,#d1d5db);background:transparent;cursor:pointer;">Lahore</button>
+                      <button type="button" class="checkout-city-chip" data-city="Islamabad" style="font-size:0.7rem;padding:2px 8px;border-radius:999px;border:1px solid var(--color-border,#d1d5db);background:transparent;cursor:pointer;">Islamabad</button>
+                      <button type="button" class="checkout-city-chip" data-city="Rawalpindi" style="font-size:0.7rem;padding:2px 8px;border-radius:999px;border:1px solid var(--color-border,#d1d5db);background:transparent;cursor:pointer;">Rawalpindi</button>
+                    </div>
                     <span id="error-shipping-city" class="form-error" style="display: none;"></span>
                   </div>
                   <div class="form-group" style="margin-bottom: 0;">
@@ -301,7 +305,6 @@ export function createCheckoutView(onClose) {
     return isKarachiName(cityTrimmed) ? karachiFee : otherFee;
   }
 
-  const citySelectEl = modal.querySelector('#input-shipping-city-select');
   const cityInputEl = modal.querySelector('#input-shipping-city');
   const provinceInputEl = modal.querySelector('#input-shipping-province');
 
@@ -314,7 +317,7 @@ export function createCheckoutView(onClose) {
     const totals = calculateTotals(rawSubtotalMinor);
     if (shippingLabel) {
       if (estFee === null) {
-        shippingLabel.textContent = 'Select city to calculate';
+        shippingLabel.textContent = 'Enter city to calculate';
       } else {
         shippingLabel.textContent = estFee === 0 ? 'Complimentary' : formatPkr(estFee);
       }
@@ -325,28 +328,39 @@ export function createCheckoutView(onClose) {
     }
   }
 
-  citySelectEl?.addEventListener('change', () => {
-    const val = citySelectEl.value;
-    confirmedQuote = null;
-    clearFieldError(citySelectEl, '#error-shipping-city');
+  function applyCitySelection(cityVal) {
+    const val = String(cityVal || '').trim();
+    if (!val) return;
+    if (cityInputEl) cityInputEl.value = val;
     clearFieldError(cityInputEl, '#error-shipping-city');
-    if (val === '__other__') {
-      cityInputEl.style.display = 'block';
-      cityInputEl.value = '';
-      cityInputEl.focus();
-    } else {
-      cityInputEl.style.display = 'none';
-      cityInputEl.value = val;
-      if (val && CITY_PROVINCE_MAP[val] && provinceInputEl) {
-        provinceInputEl.value = CITY_PROVINCE_MAP[val];
+    const matchedProvince = CITY_PROVINCE_MAP[Object.keys(CITY_PROVINCE_MAP).find(k => k.toLowerCase() === val.toLowerCase())];
+    if (matchedProvince && provinceInputEl && !provinceInputEl.value.trim()) {
+      provinceInputEl.value = matchedProvince;
+      clearFieldError(provinceInputEl, '#error-shipping-province');
+    }
+    confirmedQuote = null;
+    updateLiveShippingPreview();
+  }
+
+  modal.querySelectorAll('.checkout-city-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const cityVal = chip.dataset.city;
+      if (provinceInputEl && cityVal && CITY_PROVINCE_MAP[cityVal]) {
+        provinceInputEl.value = CITY_PROVINCE_MAP[cityVal];
         clearFieldError(provinceInputEl, '#error-shipping-province');
       }
-    }
-    updateLiveShippingPreview();
+      applyCitySelection(cityVal);
+    });
   });
 
   cityInputEl?.addEventListener('input', () => {
     confirmedQuote = null;
+    const val = cityInputEl.value.trim();
+    const matchedProvince = CITY_PROVINCE_MAP[Object.keys(CITY_PROVINCE_MAP).find(k => k.toLowerCase() === val.toLowerCase())];
+    if (matchedProvince && provinceInputEl && !provinceInputEl.value.trim()) {
+      provinceInputEl.value = matchedProvince;
+      clearFieldError(provinceInputEl, '#error-shipping-province');
+    }
     updateLiveShippingPreview();
   });
 
@@ -599,11 +613,9 @@ export function createCheckoutView(onClose) {
 
     // Validate city
     if (!city) {
-      const targetCityField = cityInput.style.display === 'none' && citySelectEl ? citySelectEl : cityInput;
-      setFieldError(targetCityField, '#error-shipping-city', 'Please select or enter your city.');
+      setFieldError(cityInput, '#error-shipping-city', 'Please enter your city.');
     } else {
       clearFieldError(cityInput, '#error-shipping-city');
-      if (citySelectEl) clearFieldError(citySelectEl, '#error-shipping-city');
     }
 
     // Validate province
