@@ -151,7 +151,7 @@ def test_shortage_blocks_checkout_and_requires_recount(admin_client, db_session,
 def test_shipping_authoritative_quote_snapshot_and_tamper(admin_client, db_session, catalog):
     settings = admin_client.get('/api/v1/admin/settings').json()
     response = admin_client.put('/api/v1/admin/settings', json={'shipping_rules_configured': True,
-        'shipping_coverage_area': 'Karachi', 'standard_shipping_fee_minor': 25000,
+        'shipping_coverage_area': 'Karachi', 'karachi_shipping_fee_minor': 25000, 'standard_shipping_fee_minor': 25000,
         'free_shipping_threshold_minor': 400000, 'expected_version': settings['version']})
     assert response.status_code == 200, response.text
     quote = post(admin_client, '/api/v1/orders/quote', {'items': [{'variant_id': catalog[2].id, 'quantity': 1}],
@@ -322,6 +322,7 @@ def test_real_production_checkout_quote_order_retry_and_shutdown(admin_client, d
     rules = get_or_create_store_settings(db_session)
     rules.shipping_rules_configured = True
     rules.shipping_coverage_area = 'All Pakistan'
+    rules.karachi_shipping_fee_minor = 25000
     rules.standard_shipping_fee_minor = 25000
     rules.free_shipping_threshold_minor = None
     db_session.commit()

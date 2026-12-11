@@ -98,6 +98,7 @@ class TestOrderPlacementAndSnapshots:
         from app.services.store_settings import get_or_create_store_settings
         delivery = get_or_create_store_settings(db_session)
         delivery.shipping_rules_configured = True
+        delivery.karachi_shipping_fee_minor = 25000
         delivery.standard_shipping_fee_minor = 25000
         db_session.flush()
 

@@ -15,9 +15,10 @@ ARG RELEASE_SHA=development
 RUN printf '{"sha":"%s"}\n' "$RELEASE_SHA" > /app/dist/release.json
 
 FROM caddy:2.11.9-builder-alpine AS caddy-build
-# Remove the replacement once the official Caddy image ships the fixed x/net.
+# Remove the replacements once the official Caddy image ships the fixed modules.
 RUN xcaddy build v2.11.9 --output /usr/bin/caddy \
-    --replace golang.org/x/net=golang.org/x/net@v0.62.0
+    --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+    --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2
 
 FROM caddy:2.11.9-alpine AS production
 ARG OS_PATCH_EPOCH=2026-12-11
