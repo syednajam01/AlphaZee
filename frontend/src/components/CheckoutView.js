@@ -4,6 +4,7 @@ import { cart } from '../utils/cart.js';
 import { capabilities, CHECKOUT_UNAVAILABLE } from '../utils/capabilities.js';
 import { storeConfig } from '../data/store-config.js';
 import { formatPkr } from '../utils/money.js';
+import { getCachedStoreSettings, loadPublicStoreSettings } from '../utils/storeLogistics.js';
 import { escapeHtml, createSafeImageElement } from '../utils/dom.js';
 import { abandonPendingOrder, fetchCheckoutQuote, submitOrder, uploadReceiptFile, validateCoupon, recoverPendingOrder, getPendingCheckoutAttempt, ApiError } from '../utils/api.js';
 import { getStoredUtmParams } from '../utils/utm.js';
@@ -78,8 +79,28 @@ export function createCheckoutView(onClose) {
 
                 <div class="form-row-3">
                   <div class="form-group" style="margin-bottom: 0;">
-                    <label for="input-shipping-city" class="form-label">City <span class="required-star">*</span></label>
-                    <input type="text" id="input-shipping-city" name="address-level2" autocomplete="address-level2" required placeholder="Karachi" class="form-input" />
+                    <label for="input-shipping-city-select" class="form-label">City <span class="required-star">*</span></label>
+                    <select id="input-shipping-city-select" class="form-input" aria-label="Select delivery city">
+                      <option value="">Select City...</option>
+                      <option value="Karachi">Karachi</option>
+                      <option value="Lahore">Lahore</option>
+                      <option value="Islamabad">Islamabad</option>
+                      <option value="Rawalpindi">Rawalpindi</option>
+                      <option value="Faisalabad">Faisalabad</option>
+                      <option value="Multan">Multan</option>
+                      <option value="Gujranwala">Gujranwala</option>
+                      <option value="Sialkot">Sialkot</option>
+                      <option value="Hyderabad">Hyderabad</option>
+                      <option value="Sukkur">Sukkur</option>
+                      <option value="Peshawar">Peshawar</option>
+                      <option value="Abbottabad">Abbottabad</option>
+                      <option value="Quetta">Quetta</option>
+                      <option value="Bahawalpur">Bahawalpur</option>
+                      <option value="Sargodha">Sargodha</option>
+                      <option value="Muzaffarabad">Muzaffarabad</option>
+                      <option value="__other__">Other City (Enter manually)</option>
+                    </select>
+                    <input type="text" id="input-shipping-city" name="address-level2" autocomplete="address-level2" required placeholder="Enter your city" class="form-input" style="display: none; margin-top: 8px;" />
                     <span id="error-shipping-city" class="form-error" style="display: none;"></span>
                   </div>
                   <div class="form-group" style="margin-bottom: 0;">
@@ -242,6 +263,97 @@ export function createCheckoutView(onClose) {
     });
   });
 
+  const CITY_PROVINCE_MAP = {
+    Karachi: 'Sindh',
+    Hyderabad: 'Sindh',
+    Sukkur: 'Sindh',
+    Lahore: 'Punjab',
+    Rawalpindi: 'Punjab',
+    Faisalabad: 'Punjab',
+    Multan: 'Punjab',
+    Gujranwala: 'Punjab',
+    Sialkot: 'Punjab',
+    Bahawalpur: 'Punjab',
+    Sargodha: 'Punjab',
+    Islamabad: 'Islamabad Capital Territory',
+    Peshawar: 'Khyber Pakhtunkhwa',
+    Abbottabad: 'Khyber Pakhtunkhwa',
+    Quetta: 'Balochistan',
+    Muzaffarabad: 'Azad Kashmir',
+  };
+
+  function isKarachiName(cityValue) {
+    const cleaned = String(cityValue || '').trim().toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ');
+    if (!cleaned) return false;
+    return ['karachi', 'khi', 'karachi city', 'karachi sindh', 'korangi', 'malir', 'keamari'].includes(cleaned)
+      || cleaned.startsWith('karachi ')
+      || cleaned.endsWith(' karachi');
+  }
+
+  function estimateShippingMinor(subtotalMinor, cityValue) {
+    const cityTrimmed = String(cityValue || '').trim();
+    if (!cityTrimmed) return null;
+    const s = getCachedStoreSettings();
+    const karachiFee = typeof s?.karachi_shipping_fee_minor === 'number' ? s.karachi_shipping_fee_minor : 20000;
+    const otherFee = typeof s?.standard_shipping_fee_minor === 'number' ? s.standard_shipping_fee_minor : 30000;
+    const threshold = s?.free_shipping_threshold_minor;
+    if (typeof threshold === 'number' && subtotalMinor >= threshold) return 0;
+    return isKarachiName(cityTrimmed) ? karachiFee : otherFee;
+  }
+
+  const citySelectEl = modal.querySelector('#input-shipping-city-select');
+  const cityInputEl = modal.querySelector('#input-shipping-city');
+  const provinceInputEl = modal.querySelector('#input-shipping-province');
+
+  function updateLiveShippingPreview() {
+    const state = cart.getState();
+    const rawSubtotalMinor = state.items.reduce((acc, it) => acc + (it.price_minor * it.quantity), 0);
+    const estFee = estimateShippingMinor(rawSubtotalMinor, cityInputEl?.value);
+    const shippingLabel = modal.querySelector('#checkout-shipping-label');
+    const totalEl = modal.querySelector('#checkout-total');
+    const totals = calculateTotals(rawSubtotalMinor);
+    if (shippingLabel) {
+      if (estFee === null) {
+        shippingLabel.textContent = 'Select city to calculate';
+      } else {
+        shippingLabel.textContent = estFee === 0 ? 'Complimentary' : formatPkr(estFee);
+      }
+    }
+    if (totalEl) {
+      const payableWithShip = Math.max(0, rawSubtotalMinor - totals.discountMinor + (estFee ?? 0));
+      totalEl.textContent = formatPkr(payableWithShip);
+    }
+  }
+
+  citySelectEl?.addEventListener('change', () => {
+    const val = citySelectEl.value;
+    confirmedQuote = null;
+    clearFieldError(citySelectEl, '#error-shipping-city');
+    clearFieldError(cityInputEl, '#error-shipping-city');
+    if (val === '__other__') {
+      cityInputEl.style.display = 'block';
+      cityInputEl.value = '';
+      cityInputEl.focus();
+    } else {
+      cityInputEl.style.display = 'none';
+      cityInputEl.value = val;
+      if (val && CITY_PROVINCE_MAP[val] && provinceInputEl) {
+        provinceInputEl.value = CITY_PROVINCE_MAP[val];
+        clearFieldError(provinceInputEl, '#error-shipping-province');
+      }
+    }
+    updateLiveShippingPreview();
+  });
+
+  cityInputEl?.addEventListener('input', () => {
+    confirmedQuote = null;
+    updateLiveShippingPreview();
+  });
+
+  loadPublicStoreSettings().then(() => {
+    updateLiveShippingPreview();
+  });
+
   function calculateTotals(subtotalMinor) {
     let discountMinor = 0;
     if (appliedCoupon) {
@@ -295,7 +407,14 @@ export function createCheckoutView(onClose) {
 
     if (subtotalEl && totalEl) {
       subtotalEl.textContent = totals.subtotalFormatted;
-      totalEl.textContent = totals.payableFormatted;
+      const estFee = estimateShippingMinor(rawSubtotalMinor, cityInputEl?.value);
+      const shippingLabel = modal.querySelector('#checkout-shipping-label');
+      if (shippingLabel) {
+        shippingLabel.textContent = estFee === null
+          ? 'Select city to calculate'
+          : (estFee === 0 ? 'Complimentary' : formatPkr(estFee));
+      }
+      totalEl.textContent = formatPkr(Math.max(0, rawSubtotalMinor - totals.discountMinor + (estFee ?? 0)));
     }
 
     if (discountRow && discountAmountEl) {
@@ -480,9 +599,11 @@ export function createCheckoutView(onClose) {
 
     // Validate city
     if (!city) {
-      setFieldError(cityInput, '#error-shipping-city', 'Please enter your city.');
+      const targetCityField = cityInput.style.display === 'none' && citySelectEl ? citySelectEl : cityInput;
+      setFieldError(targetCityField, '#error-shipping-city', 'Please select or enter your city.');
     } else {
       clearFieldError(cityInput, '#error-shipping-city');
+      if (citySelectEl) clearFieldError(citySelectEl, '#error-shipping-city');
     }
 
     // Validate province

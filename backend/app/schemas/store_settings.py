@@ -47,6 +47,7 @@ class PublicStoreSettingsResponse(BaseModel):
     terms_policy: str | None
     privacy_policy: str | None
     shipping_coverage_area: str
+    karachi_shipping_fee_minor: int = 20000
     standard_shipping_fee_minor: int
     shipping_rules_configured: bool
     free_shipping_threshold_minor: int | None
@@ -100,6 +101,7 @@ class AdminStoreSettingsResponse(BaseModel):
     privacy_policy_status: str
     privacy_policy_published_at: datetime | None
     shipping_coverage_area: str
+    karachi_shipping_fee_minor: int = 20000
     standard_shipping_fee_minor: int
     shipping_rules_configured: bool
     free_shipping_threshold_minor: int | None
@@ -160,6 +162,7 @@ class UpdateStoreSettingsRequest(BaseModel):
     terms_policy_content: str | None = None
     privacy_policy_content: str | None = None
     shipping_coverage_area: str | None = Field(default=None, min_length=1, max_length=100)
+    karachi_shipping_fee_minor: int | None = Field(default=None, ge=0)
     standard_shipping_fee_minor: int | None = Field(default=None, ge=0)
     free_shipping_threshold_minor: int | None = Field(default=None, ge=0)
     low_stock_threshold: int | None = Field(default=None, ge=0)

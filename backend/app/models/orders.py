@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from app.models.shipments import Shipment
     from app.models.returns import OrderReturn
+    from app.models.customers import Customer
 
 
 def _utcnow() -> datetime:
@@ -103,6 +104,7 @@ class Order(Base):
             name='ck_orders_payment_review_status',
         ),
         Index("idx_orders_customer_phone", "customer_phone"),
+        Index("idx_orders_customer_id", "customer_id"),
         Index("idx_orders_status", "order_status", "payment_status"),
         Index("idx_orders_placed_at", "placed_at"),
         Index(
@@ -143,6 +145,12 @@ class Order(Base):
     customer_name: Mapped[str] = mapped_column(
         String(200),
         nullable=False,
+    )
+
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("customers.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     customer_phone: Mapped[str] = mapped_column(
@@ -306,6 +314,10 @@ class Order(Base):
     )
 
     # Relationships
+    customer: Mapped["Customer | None"] = relationship(
+        "Customer",
+        back_populates="orders",
+    )
     lines: Mapped[list[OrderLine]] = relationship(
         "OrderLine",
         back_populates="order",

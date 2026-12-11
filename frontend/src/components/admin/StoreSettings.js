@@ -674,7 +674,8 @@ export function createStoreSettingsComponent() {
 
   function renderShippingTab() {
     const s = currentSettings;
-    const stdPkr = s.standard_shipping_fee_minor / 100;
+    const karachiPkr = typeof s.karachi_shipping_fee_minor === 'number' ? s.karachi_shipping_fee_minor / 100 : 200;
+    const stdPkr = typeof s.standard_shipping_fee_minor === 'number' ? s.standard_shipping_fee_minor / 100 : 300;
     const freePkr = s.free_shipping_threshold_minor ? s.free_shipping_threshold_minor / 100 : '';
 
     return `
@@ -704,7 +705,11 @@ export function createStoreSettingsComponent() {
                 <input type="text" id="input-shipping-coverage" value="${escapeHtml(s.shipping_coverage_area || 'All Pakistan')}" class="admin-input" style="width: 100%;" required>
               </div>
               <div>
-                <label style="display: block; font-size: 0.75rem; color: var(--admin-text-secondary); margin-bottom: 6px;">Standard Delivery Fee (PKR)</label>
+                <label style="display: block; font-size: 0.75rem; color: var(--admin-text-secondary); margin-bottom: 6px;">Karachi Delivery Fee (PKR)</label>
+                <input type="number" id="input-karachi-shipping-fee-pkr" value="${karachiPkr}" min="0" step="10" class="admin-input" style="width: 100%; font-variant-numeric: tabular-nums;" required>
+              </div>
+              <div>
+                <label style="display: block; font-size: 0.75rem; color: var(--admin-text-secondary); margin-bottom: 6px;">Other Cities Delivery Fee (PKR)</label>
                 <input type="number" id="input-shipping-fee-pkr" value="${stdPkr}" min="0" step="10" class="admin-input" style="width: 100%; font-variant-numeric: tabular-nums;" required>
               </div>
               <div>
@@ -1822,12 +1827,14 @@ export function createStoreSettingsComponent() {
       formShipping.addEventListener('submit', async (e) => {
         e.preventDefault();
         try {
+          const karachiFeePkr = parseFloat(container.querySelector('#input-karachi-shipping-fee-pkr').value) || 0;
           const feePkr = parseFloat(container.querySelector('#input-shipping-fee-pkr').value) || 0;
           const freePkrInput = container.querySelector('#input-free-shipping-pkr').value.trim();
           const freePkr = freePkrInput ? parseFloat(freePkrInput) : null;
 
           const payload = {
             shipping_coverage_area: container.querySelector('#input-shipping-coverage').value.trim(),
+            karachi_shipping_fee_minor: Math.round(karachiFeePkr * 100),
             standard_shipping_fee_minor: Math.round(feePkr * 100),
             shipping_rules_configured: container.querySelector('#confirm-shipping-rules').checked,
             expected_version: currentSettings.version,

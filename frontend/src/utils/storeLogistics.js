@@ -125,6 +125,7 @@ export function buildLiveLogistics(settings, caps) {
 
   const hasSettings = Boolean(settings && typeof settings === 'object');
   const coverage = settings?.shipping_coverage_area || null;
+  const karachiFeeMinor = settings?.karachi_shipping_fee_minor;
   const feeMinor = settings?.standard_shipping_fee_minor;
   const thresholdMinor = settings?.free_shipping_threshold_minor;
 
@@ -135,9 +136,12 @@ export function buildLiveLogistics(settings, caps) {
 
   if (checkoutOpen) {
     const areaText = coverage || 'Nationwide';
-    const feeText = feeMinor === 0
-      ? 'Complimentary shipping'
-      : (typeof feeMinor === 'number' && feeMinor > 0 ? `${formatPkr(feeMinor)} flat shipping` : 'Standard courier rate applies at checkout');
+    const hasZoneSplit = typeof karachiFeeMinor === 'number' && typeof feeMinor === 'number' && karachiFeeMinor !== feeMinor;
+    const feeText = hasZoneSplit
+      ? `Karachi ${formatPkr(karachiFeeMinor)} · Other cities ${formatPkr(feeMinor)}`
+      : (feeMinor === 0
+        ? 'Complimentary shipping'
+        : (typeof feeMinor === 'number' && feeMinor > 0 ? `${formatPkr(feeMinor)} flat shipping` : 'Standard courier rate applies at checkout'));
 
     shippingHeadline = coverage ? `${areaText} Delivery · ${feeText}` : feeText;
     if (typeof thresholdMinor === 'number' && thresholdMinor > 0) {

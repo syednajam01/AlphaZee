@@ -62,6 +62,7 @@ import { createVendorUsersModal } from './admin/VendorUsersModal.js';
 import { renderBusinessExpenses } from './admin/BusinessExpenses.js';
 import { renderFinancialReports } from './admin/FinancialReports.js';
 import { createStoreSettingsComponent } from './admin/StoreSettings.js';
+import { mountCustomersDirectory } from './admin/CustomersDirectory.js';
 
 export function createAdminConsoleModal({ page = false, initialTab = 'overview', onNavigate = () => {} } = {}) {
   const modal = document.createElement('div');
@@ -77,6 +78,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
   let authGeneration = 0;
   let viewGeneration = 0;
   let catalogView = null;
+  let customersView = null;
   let stockHoldViews = [];
   let dispatchOpener = null;
   let remitOpener = null;
@@ -222,6 +224,14 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
               <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
             </svg>
             <span class="admin-nav-label">Orders & Logistics</span>
+          </button>
+
+          <button type="button" class="admin-tab-btn" data-tab="customers" style="display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.7); border: none; font-size: 0.8125rem; font-weight: 600; cursor: pointer; text-align: left;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+            <span class="admin-nav-label">Customers</span>
           </button>
 
           <button type="button" class="admin-tab-btn" data-tab="returns" style="display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.7); border: none; font-size: 0.8125rem; font-weight: 600; cursor: pointer; text-align: left;">
@@ -508,6 +518,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
     const titles = {
       overview: 'Store overview', products: 'Products & Catalog', collections: 'Collections',
       hero: 'Homepage Hero Playlist', media: 'Media Library', orders: 'Orders and payments',
+      customers: 'Customers Directory',
       inventory: 'Inventory and stock', coupons: 'Coupons & Promos', returns: 'Returns and exchanges',
       suppliers: 'Suppliers', expenses: 'Business Expenses & Freight', analytics: 'Reports & Analytics',
       settings: 'Store Configuration & Admin Preferences'
@@ -557,6 +568,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       const titles = {
         overview: 'Store Overview & Metrics',
         orders: 'Orders & Logistics Management',
+        customers: 'Customers Directory & Order Profiles',
         inventory: 'Real-Time Inventory & Stock Balance',
         coupons: 'Promotional Coupons & Voucher Codes',
         returns: 'Customer Returns & Size Exchanges',
@@ -616,6 +628,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
     settlementGeneration++;
     stockHoldViews.forEach(view => view.destroy()); stockHoldViews = [];
     catalogView?.destroy(); catalogView = null;
+    customersView?.destroy(); customersView = null;
     authGeneration++;
     viewGeneration++;
     authenticated = false;
@@ -742,6 +755,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
     const view = ++viewGeneration;
     stockHoldViews.forEach(v => v.destroy()); stockHoldViews = [];
     catalogView?.destroy(); catalogView = null;
+    customersView?.destroy(); customersView = null;
     dirty = false;
     contentArea.innerHTML = '<div style="text-align: center; color: rgba(255, 255, 255, 0.5); padding: 40px 0;">Loading data...</div>';
 
@@ -750,6 +764,20 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
         await renderOverviewTab(contentArea, view);
       } else if (activeTab === 'orders') {
         await renderOrdersTab(contentArea, view);
+      } else if (activeTab === 'customers') {
+        customersView = mountCustomersDirectory(contentArea, {
+          isCurrent: () => view === viewGeneration && authenticated,
+          onOpenOrder: (_orderId, orderNumber) => {
+            ordersSearch = orderNumber || '';
+            ordersStatus = '';
+            ordersPage = 1;
+            if (page) {
+              onNavigate('orders');
+            } else {
+              selectTab('orders', { checkDirty: false });
+            }
+          },
+        });
       } else if (activeTab === 'inventory') {
         await renderInventoryTab(contentArea, view);
       } else if (activeTab === 'coupons') {
@@ -3355,6 +3383,7 @@ export function createAdminConsoleModal({ page = false, initialTab = 'overview',
       }
       stockHoldViews.forEach(v => v.destroy()); stockHoldViews = [];
       catalogView?.destroy(); catalogView = null;
+      customersView?.destroy(); customersView = null;
       close(); unsubscribeSession();
       document.removeEventListener('keydown', pageKeyDown);
       if (page) window.removeEventListener('beforeunload', beforeUnload);

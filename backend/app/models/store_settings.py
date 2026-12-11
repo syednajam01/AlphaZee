@@ -20,6 +20,7 @@ class StoreSettings(Base):
         CheckConstraint("terms_policy_status IN ('draft', 'published')", name='ck_store_settings_terms_status'),
         CheckConstraint("privacy_policy_status IN ('draft', 'published')", name='ck_store_settings_privacy_status'),
         CheckConstraint('standard_shipping_fee_minor >= 0', name='ck_store_settings_standard_shipping_non_neg'),
+        CheckConstraint('karachi_shipping_fee_minor >= 0', name='ck_store_settings_karachi_shipping_non_neg'),
         CheckConstraint('low_stock_threshold >= 0', name='ck_store_settings_low_stock_pos'),
         CheckConstraint('stock_staleness_threshold_days >= 1', name='ck_store_settings_staleness_pos'),
     )
@@ -184,7 +185,12 @@ class StoreSettings(Base):
 
     # Shipping & Operations Rules
     shipping_coverage_area: Mapped[str] = mapped_column(String(100), default='All Pakistan', nullable=False)
-    standard_shipping_fee_minor: Mapped[int] = mapped_column(Integer, default=20000, nullable=False)  # PKR 200
+    karachi_shipping_fee_minor: Mapped[int] = mapped_column(
+        Integer, default=20000, server_default='20000', nullable=False
+    )  # PKR 200
+    standard_shipping_fee_minor: Mapped[int] = mapped_column(
+        Integer, default=30000, server_default='30000', nullable=False
+    )  # PKR 300 (Other Cities)
     shipping_rules_configured: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false', nullable=False)
     free_shipping_threshold_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)  # e.g. PKR 5,000 = 500000
     low_stock_threshold: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
@@ -239,7 +245,7 @@ class OwnerPreference(Base):
         JSONB,
         default=lambda: [
             'products', 'collections', 'hero', 'media', 'inventory',
-            'suppliers', 'orders', 'returns', 'coupons', 'expenses',
+            'suppliers', 'orders', 'customers', 'returns', 'coupons', 'expenses',
             'analytics', 'settings'
         ],
         nullable=False,

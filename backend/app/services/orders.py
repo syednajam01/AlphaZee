@@ -282,10 +282,24 @@ def place_order(db: Session, order_data: CreateOrderDTO) -> Order:
     if order_data.expected_total_minor is not None and total_minor != order_data.expected_total_minor:
         raise ValueError('Order total changed. Review a fresh delivery quote before confirming.')
 
-    # 3. Create Order Header
+    # 3. Create / Update Customer Profile & Create Order Header
     placed_at = _utcnow()
+    from app.services.customers import upsert_customer_from_order
+    customer_id = upsert_customer_from_order(
+        db,
+        phone=clean_phone,
+        full_name=order_data.customer_name,
+        email=order_data.customer_email,
+        address_line1=order_data.shipping_address_line1,
+        address_line2=order_data.shipping_address_line2,
+        city=order_data.shipping_city,
+        province=order_data.shipping_province,
+        postal_code=order_data.shipping_postal_code,
+        placed_at=placed_at,
+    )
     order = Order(
         order_number=generate_order_number(),
+        customer_id=customer_id,
         customer_name=order_data.customer_name.strip(),
         customer_phone=clean_phone,
         customer_email=order_data.customer_email.strip() if order_data.customer_email else None,

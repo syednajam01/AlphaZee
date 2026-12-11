@@ -610,6 +610,35 @@ export async function fetchAdminOrders({ status = null, page = 1, pageSize = 20,
   return request(`/admin/orders?${query.toString()}`);
 }
 
+export async function fetchAdminCustomers({
+  search = '',
+  cityZone = null,
+  riskFlag = null,
+  repeatOnly = false,
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const query = new URLSearchParams();
+  if (search && search.trim()) query.set('search', search.trim());
+  if (cityZone && cityZone !== 'all') query.set('city_zone', cityZone);
+  if (riskFlag && riskFlag !== 'all') query.set('risk_flag', riskFlag);
+  if (repeatOnly) query.set('repeat_only', 'true');
+  query.set('page', String(page));
+  query.set('page_size', String(pageSize));
+  return request(`/admin/customers?${query.toString()}`);
+}
+
+export async function fetchAdminCustomerDetail(customerId) {
+  return request(`/admin/customers/${encodeURIComponent(customerId)}`);
+}
+
+export async function updateAdminCustomer(customerId, payload) {
+  return request(`/admin/customers/${encodeURIComponent(customerId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
 /**
  * Owner verifies received bank transfer funds.
  * @param {string} orderId
